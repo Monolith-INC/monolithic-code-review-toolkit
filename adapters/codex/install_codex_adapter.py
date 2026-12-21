@@ -14,9 +14,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from core.install_config import (
-    ConfigEdit, FileEdit, apply, config_file, json_text, load_receipt, operation_flags, read_file, read_object, read_text, receipt_edit,
+    ConfigEdit, FileEdit, apply, config_file, json_text, load_receipt, object_value, operation_flags, read_file,
+    read_object, read_text, receipt_edit,
 )
-from core.install_hooks import hook_entry, hook_layout, inline_hook_edit, json_hook_edit, snapshot
+from core.install_hooks import hook_entry, hook_layout, hook_neighbors, inline_hook_edit, json_hook_edit, snapshot
 from core.install_review import plan_files, recorded_files
 from core.install_toml import depth_value, parse, replace_depth
 
@@ -66,7 +67,7 @@ def plan_config_edit(contents: str, adapter_root: Path | None = None) -> ConfigE
     depth = depth_value(data)
     with_depth = replace_depth(contents, REQUIRED_DEPTH, keep_agents=True) if (depth or 0) < REQUIRED_DEPTH else contents
     after = inline_hook_edit(with_depth, HOOK_EVENTS, SCRIPT, {}, _desired(adapter_root or _adapter_root()),
-                             "install", hook_layout(data))
+                             "install", hook_layout(data)).after
     action = "none" if after == contents else ("append" if depth is None else "replace")
     return ConfigEdit(action, contents, after)
 
@@ -81,6 +82,7 @@ def _config_record(record: dict, inline: dict, raw: bytes | None) -> dict:
     return {
         "representation": "toml",
         "entries": snapshot(after, HOOK_EVENTS, SCRIPT) if legacy else {},
+        "neighbors": hook_neighbors(after, HOOK_EVENTS, SCRIPT) if legacy else {},
         "layout": hook_layout(before),
         "toml_existed": record.get("config_existed", raw is not None),
         "json_existed": False,
@@ -111,34 +113,44 @@ def _plan_depth(contents: str, previous: dict | None, operation: str) -> tuple[s
             return replace_depth(contents, REQUIRED_DEPTH, keep_agents=True), owned
 
 
+def _has_inline_events(data: dict) -> bool:
+    hooks = object_value(data.get("hooks", {}), "hooks")
+    return any(groups for event, groups in hooks.items() if event != "state")
+
+
 def _plan_hooks(
     toml: str, json_contents: str, json_exists: bool, config: dict, desired: dict, operation: str, *, recorded: bool,
-) -> tuple[str, str, dict]:
+) -> tuple[str, str, dict, tuple[str, ...]]:
     inline = parse(toml)
     doc = read_object(json_contents, "hooks.json")
     use_json = json_exists or (recorded and config["representation"] == "json")
+    neighbors = config.get("neighbors", {})
     if operation == "verify" and set(desired) != set(HOOK_EVENTS):
         raise ValueError("install record lacks one or more required hook events; run install")
     if operation in ("verify", "uninstall"):
         representation = config["representation"]
-        if operation == "verify" and use_json and "hooks" in inline:
+        if operation == "verify" and use_json and _has_inline_events(inline):
             raise ValueError("both inline hooks and hooks.json are configured; run repair or resolve the overlap")
         other = inline if representation == "json" else doc
         if snapshot(other, HOOK_EVENTS, SCRIPT):
             raise ValueError("MCRT hooks are also registered in the other Codex representation")
         if representation == "toml":
-            toml = inline_hook_edit(toml, HOOK_EVENTS, SCRIPT, config["entries"], desired, operation, config["layout"])
-        else:
-            json_contents = json_hook_edit(json_contents, doc, HOOK_EVENTS, SCRIPT, config["entries"], desired,
-                                           operation, config["layout"]).after
-        return toml, json_contents, config
+            edit = inline_hook_edit(toml, HOOK_EVENTS, SCRIPT, config["entries"], desired, operation,
+                                    config["layout"], neighbors=neighbors)
+            return edit.after, json_contents, config, edit.shifted_events
+        edit = json_hook_edit(json_contents, doc, HOOK_EVENTS, SCRIPT, config["entries"], desired,
+                              operation, config["layout"], neighbors=neighbors)
+        return toml, edit.after, config, edit.shifted_events
 
     if not use_json:
         layout = config["layout"] if recorded else hook_layout(inline)
-        updated = inline_hook_edit(toml, HOOK_EVENTS, SCRIPT, config["entries"], desired, operation, layout)
-        return updated, json_contents, {**config, "layout": layout, "entries": desired}
+        edit = inline_hook_edit(toml, HOOK_EVENTS, SCRIPT, config["entries"], desired, operation, layout,
+                                neighbors=neighbors)
+        return edit.after, json_contents, {
+            **config, "layout": layout, "entries": desired, "neighbors": edit.neighbors,
+        }, edit.shifted_events
 
-    if "hooks" in inline:
+    if _has_inline_events(inline):
         # Retire a legacy inline registration only when every inline hook is
         # proven owned. Existing JSON is the scope's preferred representation.
         inline_entries = snapshot(inline, HOOK_EVENTS, SCRIPT)
@@ -147,18 +159,21 @@ def _plan_hooks(
             previous = {event: entry for event, entry in inline_entries.items() if desired.get(event) == entry}
         if not inline_entries or snapshot(doc, HOOK_EVENTS, SCRIPT):
             raise ValueError("both inline hooks and hooks.json are configured; resolve the overlap")
-        toml = inline_hook_edit(toml, HOOK_EVENTS, SCRIPT, previous, {}, "uninstall", config["layout"])
-        if "hooks" in parse(toml):
+        toml = inline_hook_edit(toml, HOOK_EVENTS, SCRIPT, previous, {}, "uninstall", config["layout"],
+                                neighbors=neighbors).after
+        if _has_inline_events(parse(toml)):
             raise ValueError("unrelated inline hooks coexist with hooks.json; choose one representation")
 
     prior_json = recorded and config["representation"] == "json"
     layout = config["layout"] if prior_json else hook_layout(doc)
     previous = config["entries"] if prior_json else {}
-    edit = json_hook_edit(json_contents, doc, HOOK_EVENTS, SCRIPT, previous, desired, operation, layout)
+    edit = json_hook_edit(json_contents, doc, HOOK_EVENTS, SCRIPT, previous, desired, operation, layout,
+                          neighbors=neighbors if prior_json else {})
     return toml, edit.after, {
         **config, "representation": "json", "layout": layout, "entries": desired,
+        "neighbors": edit.neighbors,
         "json_existed": config["json_existed"] if prior_json else json_exists,
-    }
+    }, edit.shifted_events
 
 
 def _load_sources(adapter_root: Path) -> dict[str, bytes]:
@@ -194,7 +209,7 @@ def run(args: argparse.Namespace, operation: str) -> int:
         config = _config_record(record, parse(toml), raw_toml)
         desired = config["entries"] if operation in ("verify", "uninstall") else _desired(_adapter_root())
         with_depth, depth = _plan_depth(toml, config["depth"], operation)
-        after_toml, after_json, installed = _plan_hooks(
+        after_toml, after_json, installed, shifted_events = _plan_hooks(
             with_depth, json_contents, raw_json is not None, config, desired, operation, recorded=bool(record),
         )
         files, hashes = plan_files(
@@ -210,7 +225,8 @@ def run(args: argparse.Namespace, operation: str) -> int:
             config_changed = (after_toml, after_json) != (toml, json_contents)
             print(json_text({"action": operation, "agents_dir": str(base / "agents"),
                              "config_action": "update" if config_changed else "none",
-                             "hooks_config": str(registration), "representation": installed["representation"]}), end="")
+                             "hooks_config": str(registration), "representation": installed["representation"],
+                             "hook_re_review_events": shifted_events}), end="")
             return 0
         if operation != "verify":
             keep_toml = operation != "uninstall" or config["toml_existed"] or bool(after_toml.strip())
@@ -226,6 +242,9 @@ def run(args: argparse.Namespace, operation: str) -> int:
         print(f"Blocked: {error}", file=sys.stderr)
         return 2
     print(f"MCRT Codex adapter {operation} complete in {base}")
+    if shifted_events:
+        print(f"Hook positions changed in {', '.join(shifted_events)}. Re-review the remaining hooks in Codex with /hooks.",
+              file=sys.stderr)
     if operation != "uninstall":
         print(f"Configuration uses {registration}. In Codex, trust this project if appropriate and review the hooks with /hooks.")
     return 0

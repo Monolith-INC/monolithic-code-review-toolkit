@@ -177,6 +177,15 @@ approval ownership, so no PR comment is posted without an explicit approved
 finding list. See [the adapter guide](adapters/codex/README.md) for input,
 quota-pause, resume, uninstall, and provider-capability contracts.
 
+The installer uses an existing `hooks.json` for the scope. Codex's
+`[hooks.state]` tables can remain alongside it in `config.toml`. An update
+keeps the existing handler positions. If an uninstall shifts another handler,
+the installer asks you to re-review the remaining hooks with `/hooks`.
+Codex manages project and hook trust.
+If a recorded hook is missing and an unfamiliar handler appears in the same
+event, the review adapter asks you to resolve the ambiguity before reinstall,
+repair, or uninstall.
+
 Tagged releases also ship `monolithic-code-review-toolkit-<version>-codex-review-orchestrator.tar.gz`.
 Extract it beside a trusted checkout and run the same installer from the
 extracted `adapters/codex/` directory.
@@ -230,6 +239,17 @@ nothing installed. That is why the curl installer stages it but never installs i
 The selected host can check, repair, or remove the registration with `--verify`,
 `--repair`, or `--uninstall`. Keep the archive's directory structure when
 extracting it so the installer can load the shared helpers.
+
+Use one knowledge registration per project. The two host installers share the
+project's `.monolithic-code-review/.mcrt-knowledge-registration.lock` file for
+registration changes. Keep this local lock file in place while an installer
+could be running. A renamed server that still invokes the knowledge script
+must be resolved before uninstall can complete.
+
+For Codex, use a standalone `[mcp_servers.mcrt-knowledge]` table if supplying a
+registration for adoption. Its fields can include an inline `env` table. A
+server defined solely with dotted assignments or as an inline table cannot
+be adopted because the installer cannot remove it safely.
 
 Tagged releases ship `monolithic-code-review-toolkit-<version>-knowledge-adapter.tar.gz`. See
 [the adapter guide](adapters/knowledge/README.md).

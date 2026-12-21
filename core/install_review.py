@@ -31,7 +31,7 @@ def recorded_files(receipt: dict, allowed: tuple[str, ...]) -> dict:
 
 def plan_files(
     base: Path, allowed: tuple[str, ...], sources: dict[str, bytes], recorded: dict,
-    operation: str, *, keep_legacy: bool = False,
+    operation: str, *, keep_legacy: frozenset[str] = frozenset(),
 ) -> tuple[tuple[FileEdit, ...], dict[str, str]]:
     def plan(name: str) -> FileEdit:
         target = base / name
@@ -48,7 +48,7 @@ def plan_files(
         desired = sources[name]
         if current is not None and current not in (previous, sha256(desired)):
             raise ValueError(f"refusing to overwrite a changed or unmanaged adapter file: {target}")
-        if keep_legacy and previous and previous != sha256(desired):
+        if name in keep_legacy and previous and previous != sha256(desired):
             if before is None:
                 raise ValueError(f"repeat the original adapter options to repair: {target}")
             desired = before

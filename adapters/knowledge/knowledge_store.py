@@ -387,10 +387,14 @@ def _project_unit(unit: Unit, view: ReadView | None) -> Unit:
 
 
 @contextmanager
-def _store_write_lock(root: Path) -> Iterator[None]:
-    """Serialize unit and catalog changes on the same physical store."""
-    root.mkdir(parents=True, exist_ok=True)
-    with (root / WRITE_LOCK_NAME).open("a+b") as lock:
+def file_lock(path: Path) -> Iterator[None]:
+    """Serialize cooperating writers using a stable lock file."""
+    if path.parent.is_symlink():
+        raise ValueError(f"settings directory is a symlink: {path.parent}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError(f"expected an ordinary lock file: {path}")
+    with path.open("a+b") as lock:
         match os.name:
             case "nt":
                 import msvcrt
@@ -406,6 +410,11 @@ def _store_write_lock(root: Path) -> Iterator[None]:
 
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
                 yield
+
+
+def _store_write_lock(root: Path):
+    """Serialize unit and catalog changes on the same physical store."""
+    return file_lock(root / WRITE_LOCK_NAME)
 
 
 class KnowledgeStore:

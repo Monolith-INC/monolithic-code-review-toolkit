@@ -4,9 +4,27 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
+from dataclasses import dataclass
+from functools import reduce
 
-from core.install_config import edit_json, entry_value, object_value, without
-from core.install_toml import append_section, parse, sections, semantic_result, strip_section, toml_string
+from core.install_config import ConfigEdit, edit_json, entry_value, object_value, same_value, without
+from core.install_review import sha256
+from core.install_toml import append_section, parse, replace_span, sections, semantic_result, strip_section, toml_string
+
+
+@dataclass(frozen=True)
+class HookEdit(ConfigEdit):
+    neighbors: dict
+    shifted_events: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class EventEdit:
+    data: dict
+    location: tuple[int, int, dict] | None = None
+    updated: dict | None = None
+    shifted: bool = False
 
 
 def hook_entry(command: str, matcher: str) -> dict:
@@ -42,23 +60,36 @@ def _handlers(group: object, event: str) -> list[dict]:
     return [object_value(handler, f"hooks.{event} handler") for handler in handlers]
 
 
-def hook_locations(data: dict, event: str, script: str) -> tuple[tuple[int, int, dict], ...]:
+def _event_locations(data: dict, event: str) -> tuple[tuple[int, int, dict], ...]:
     return tuple(
         (group_index, handler_index, {"matcher": group.get("matcher"), "handler": handler})
         for group_index, group in enumerate(_groups(data, event))
         for handler_index, handler in enumerate(_handlers(group, event))
-        if _uses_script(handler, script)
     )
 
 
-def snapshot(data: dict, events: tuple[str, ...], script: str) -> dict:
-    def read_entry(event: str) -> dict | None:
-        locations = hook_locations(data, event, script)
-        if len(locations) > 1:
-            raise ValueError(f"duplicate {script} handlers in {event}")
-        return locations[0][2] if locations else None
+def _location(data: dict, event: str, script: str) -> tuple[int, int, dict] | None:
+    matches = tuple(part for part in _event_locations(data, event) if _uses_script(part[2]["handler"], script))
+    if len(matches) > 1:
+        raise ValueError(f"duplicate {script} handlers in {event}")
+    return matches[0] if matches else None
 
-    return {event: entry for event in events if (entry := read_entry(event)) is not None}
+
+def snapshot(data: dict, events: tuple[str, ...], script: str) -> dict:
+    return {event: part[2] for event in events if (part := _location(data, event, script)) is not None}
+
+
+def _neighbors(data: dict, event: str, script: str) -> Counter:
+    # Store fingerprints only, since unrelated commands can contain credentials.
+    return Counter(
+        sha256(json.dumps(entry, sort_keys=True).encode())
+        for _, _, entry in _event_locations(data, event)
+        if not _uses_script(entry["handler"], script)
+    )
+
+
+def hook_neighbors(data: dict, events: tuple[str, ...], script: str) -> dict:
+    return {event: dict(_neighbors(data, event, script)) for event in events}
 
 
 def _with_groups(data: dict, event: str, groups: list, layout: dict) -> dict:
@@ -67,87 +98,131 @@ def _with_groups(data: dict, event: str, groups: list, layout: dict) -> dict:
     return {**data, "hooks": updated} if updated or layout["keep_hooks"] else without(data, "hooks")
 
 
+def _edit_group(group: dict, index: int, updated: dict | None, event: str) -> list[dict]:
+    handlers = group["hooks"]
+    if updated is not None:
+        if group.get("matcher") != updated["matcher"] and len(handlers) > 1:
+            raise ValueError(f"cannot change the managed matcher shared with other handlers in hooks.{event}")
+        replacement = handlers[:index] + [updated["handler"]] + handlers[index + 1:]
+        return [{**group, "matcher": updated["matcher"], "hooks": replacement}]
+    remaining = handlers[:index] + handlers[index + 1:]
+    return [{**group, "hooks": remaining}] if remaining or group.keys() - {"matcher", "hooks"} else []
+
+
 def _plan_event(
-    data: dict, event: str, script: str, previous: dict, desired: dict, operation: str, layout: dict,
-) -> tuple[dict, tuple[int, int, dict] | None, dict | None]:
-    locations = hook_locations(data, event, script)
-    if len(locations) > 1:
-        raise ValueError(f"duplicate {script} handlers in {event}")
-    location = locations[0] if locations else None
+    data: dict, event: str, script: str, previous: dict, desired: dict, operation: str, layout: dict, neighbors: dict,
+) -> EventEdit:
+    location = _location(data, event, script)
     current = location[2] if location else None
-    updated = entry_value(current, previous.get(event), desired.get(event), operation, f"hooks.{event} ({script})")
-    if updated == current:
-        return data, None, None
+    label = f"hooks.{event} ({script})"
+    if current is None and event in previous and _neighbors(data, event, script) - Counter(neighbors.get(event, {})):
+        raise ValueError(f"ambiguous managed entry in {label}; restore it or resolve the changed handlers before retrying")
+    updated = entry_value(current, previous.get(event), desired.get(event), operation, label)
+    if same_value(updated, current):
+        return EventEdit(data)
     groups = _groups(data, event)
-    if location:
-        group_index, handler_index, _ = location
-        group = groups[group_index]
-        handlers = group["hooks"][:handler_index] + group["hooks"][handler_index + 1:]
-        retained = [{**group, "hooks": handlers}] if handlers or group.keys() - {"matcher", "hooks"} else []
-        groups = groups[:group_index] + retained + groups[group_index + 1:]
-    if updated:
-        groups = groups + [{"matcher": updated["matcher"], "hooks": [updated["handler"]]}]
-    return _with_groups(data, event, groups, layout), location, updated
+    if location is None:
+        appended = groups + [{"matcher": updated["matcher"], "hooks": [updated["handler"]]}]
+        return EventEdit(_with_groups(data, event, appended, layout), updated=updated)
+
+    group_index, handler_index, _ = location
+    group = groups[group_index]
+    replacement = _edit_group(group, handler_index, updated, event)
+    following = groups[group_index + 1:]
+    shifted = updated is None and (
+        handler_index + 1 < len(group["hooks"])
+        or (not replacement and any(_handlers(sibling, event) for sibling in following))
+    )
+    changed = groups[:group_index] + replacement + following
+    return EventEdit(_with_groups(data, event, changed, layout), location, updated, shifted)
 
 
 def json_hook_edit(
     contents: str, data: dict, events: tuple[str, ...], script: str, previous: dict, desired: dict,
-    operation: str, layout: dict,
-):
-    after = data
-    for event in events:
-        after, _, _ = _plan_event(after, event, script, previous, desired, operation, layout)
+    operation: str, layout: dict, *, neighbors: dict | None = None,
+) -> HookEdit:
+    def plan(state: tuple[dict, tuple[str, ...]], event: str) -> tuple[dict, tuple[str, ...]]:
+        current, shifted = state
+        edit = _plan_event(current, event, script, previous, desired, operation, layout, neighbors or {})
+        return edit.data, (*shifted, event) if edit.shifted else shifted
+
+    after, shifted = reduce(plan, events, (data, ()))
     action = "remove" if operation == "uninstall" else ("replace" if previous else "append")
-    return edit_json(contents, data, after, action)
+    edit = edit_json(contents, data, after, action)
+    return HookEdit(edit.action, edit.before, edit.after, hook_neighbors(after, events, script), shifted)
+
+
+def _toml_handler(event: str, handler: dict) -> str:
+    fields = "".join(
+        f"{key} = {toml_string(value) if isinstance(value, str) else json.dumps(value)}\n"
+        for key, value in handler.items()
+    )
+    return f"[[hooks.{event}.hooks]]\n{fields}"
 
 
 def _toml_hook(event: str, entry: dict) -> str:
-    fields = "".join(
-        f"{key} = {toml_string(value) if isinstance(value, str) else json.dumps(value)}\n"
-        for key, value in entry["handler"].items()
-    )
     return (
         f"[[hooks.{event}]]\nmatcher = {toml_string(entry['matcher'])}\n"
-        f"[[hooks.{event}.hooks]]\n{fields}"
+        + _toml_handler(event, entry["handler"])
     )
 
 
-def _strip_inline(contents: str, data: dict, event: str, location: tuple[int, int, dict]) -> str:
-    group_index, handler_index, _ = location
-    group = _groups(data, event)[group_index]
+def _edit_inline(contents: str, data: dict, event: str, edit: EventEdit) -> str:
+    if edit.location is None:
+        return append_section(contents, _toml_hook(event, edit.updated)) if edit.updated else contents
+
+    group_index, handler_index, previous = edit.location
+    groups = _groups(data, event)
+    group = groups[group_index]
     lines = contents.splitlines(keepends=True)
     parts = sections(lines)
-    groups = tuple(part for part in parts if part.array and part.keys == ("hooks", event))
-    if len(groups) != len(_groups(data, event)):
+    group_parts = tuple(part for part in parts if part.array and part.keys == ("hooks", event))
+    if len(group_parts) != len(groups):
         raise ValueError(f"cannot safely edit {event} in this TOML hook layout")
-    start = groups[group_index].start
+    parent = group_parts[group_index]
     children = tuple(
         part for part in parts
-        if part.keys[:2] == ("hooks", event) and part.start > start
-        and (group_index + 1 == len(groups) or part.start < groups[group_index + 1].start)
+        if part.keys[:2] == ("hooks", event) and part.start > parent.start
+        and (group_index + 1 == len(groups) or part.start < group_parts[group_index + 1].start)
     )
-    if len(group["hooks"]) == 1 and not group.keys() - {"matcher", "hooks"}:
-        owned = (groups[group_index], *children)
+    if edit.updated is None and len(group["hooks"]) == 1 and not group.keys() - {"matcher", "hooks"}:
+        owned = (parent, *children)
         return "".join(
             line for index, line in enumerate(lines)
             if line.lstrip().startswith("#") or not any(part.start <= index < part.end for part in owned)
         )
+
     handlers = tuple(part for part in children if part.array and part.keys == ("hooks", event, "hooks"))
     if len(handlers) != len(group["hooks"]):
         raise ValueError(f"cannot safely edit {event} in this TOML hook layout")
     part = handlers[handler_index]
-    return strip_section(lines, part.start, part.end)
+    if edit.updated is None:
+        return strip_section(lines, part.start, part.end)
+    newline = "\r\n" if "\r\n" in contents else "\n"
+    rendered = _toml_handler(event, edit.updated["handler"]).replace("\n", newline)
+    comments = "".join(line for line in lines[part.start:part.end] if line.lstrip().startswith("#"))
+    candidate = replace_span(lines, part.start, part.end, rendered + comments)
+    if edit.updated["matcher"] == previous["matcher"]:
+        return candidate
+    matcher = re.compile(r"""^(\s*(?:matcher|"matcher"|'matcher')\s*=).*$""")
+    body = (
+        matcher.sub(lambda found: f"{found[1]} {toml_string(edit.updated['matcher'])}", line.rstrip("\r\n"))
+        + newline if matcher.match(line) else line
+        for line in lines[parent.start:parent.end]
+    )
+    return replace_span(candidate.splitlines(keepends=True), parent.start, parent.end, "".join(body))
 
 
 def inline_hook_edit(
     contents: str, events: tuple[str, ...], script: str, previous: dict, desired: dict,
-    operation: str, layout: dict,
-) -> str:
-    for event in events:
-        data = parse(contents)
-        expected, location, updated = _plan_event(data, event, script, previous, desired, operation, layout)
-        candidate = _strip_inline(contents, data, event, location) if location else contents
-        if updated:
-            candidate = append_section(candidate, _toml_hook(event, updated))
-        contents = semantic_result(candidate, expected, f"hooks.{event}")
-    return contents
+    operation: str, layout: dict, *, neighbors: dict | None = None,
+) -> HookEdit:
+    def plan(state: tuple[str, tuple[str, ...]], event: str) -> tuple[str, tuple[str, ...]]:
+        current, shifted = state
+        data = parse(current)
+        edit = _plan_event(data, event, script, previous, desired, operation, layout, neighbors or {})
+        candidate = _edit_inline(current, data, event, edit)
+        return semantic_result(candidate, edit.data, f"hooks.{event}"), (*shifted, event) if edit.shifted else shifted
+
+    after, shifted = reduce(plan, events, (contents, ()))
+    return HookEdit("none" if after == contents else operation, contents, after, hook_neighbors(parse(after), events, script), shifted)

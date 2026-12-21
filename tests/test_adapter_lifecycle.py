@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
 import tempfile
 import tomllib
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
+from unittest.mock import patch
+
+from adapters.knowledge import install_knowledge_adapter as knowledge
 
 
 ROOT = Path(__file__).resolve().parents[1]
+TRUST = '[hooks.state."example:pre_tool_use:0:0"]\ntrusted_hash = "recorded-in-codex"\nenabled = false\n'
 
 
 class AdapterLifecycleTest(unittest.TestCase):
@@ -36,7 +43,7 @@ class AdapterLifecycleTest(unittest.TestCase):
         self.codex.mkdir()
         config = self.codex / "config.toml"
         hooks = self.codex / "hooks.json"
-        trust = '[projects."/my project"]\ntrust_level = "untrusted"\n'
+        trust = '[projects."/my project"]\ntrust_level = "untrusted"\n' + TRUST
         config.write_text(trust)
         hooks.write_text('{"hooks": {}, "custom": 42}')
         self.cli("codex")
@@ -47,9 +54,13 @@ class AdapterLifecycleTest(unittest.TestCase):
         group["hooks"].append(sibling)
         hooks.write_text(json.dumps(data))
         config.write_text(config.read_text() + "# user comment\n")
-        self.assertNotIn("hooks", tomllib.loads(config.read_text()))
+        self.assertEqual(tomllib.loads(config.read_text())["hooks"], tomllib.loads(TRUST)["hooks"])
         self.cli("codex")
-        self.cli("codex", "--uninstall")
+        self.cli("codex", "--repair")
+        self.cli("codex", "--verify")
+        dry_run = self.cli("codex", "--uninstall", "--dry-run")
+        self.assertEqual(json.loads(dry_run.stdout)["hook_re_review_events"], ["PreToolUse"])
+        self.assertIn("Re-review", self.cli("codex", "--uninstall").stderr)
         self.assertEqual(config.read_text(), trust + "# user comment\n")
         self.assertEqual(json.loads(hooks.read_text()), {
             "hooks": {"PreToolUse": [{"matcher": group["matcher"], "hooks": [sibling]}]}, "custom": 42,
@@ -96,15 +107,109 @@ class AdapterLifecycleTest(unittest.TestCase):
             "schema_version": 1, "file_hashes": current["file_hashes"], "config_existed": False,
             "config_edit": {"before": "", "after": installed, "action": "append"},
         }))
-        config.write_text(installed + "# keep this third-party comment\n")
+        config.write_text(installed + TRUST + "# keep this third-party comment\n")
         hooks.write_text('{"hooks": {}}\n')
         self.cli("codex", "--verify", code=2)
         self.cli("codex", "--repair")
-        self.assertNotIn("hooks", tomllib.loads(config.read_text()))
+        self.assertEqual(tomllib.loads(config.read_text())["hooks"], tomllib.loads(TRUST)["hooks"])
         self.assertEqual(set(json.loads(hooks.read_text())["hooks"]), {"PreToolUse", "PostToolUse"})
         self.cli("codex", "--verify")
         self.cli("codex", "--uninstall")
-        self.assertEqual(config.read_text(), "# keep this third-party comment\n")
+        self.assertEqual(config.read_text(), TRUST + "# keep this third-party comment\n")
+
+    def test_codex_updates_inline_and_json_in_place(self):
+        for representation in ("toml", "json"):
+            with self.subTest(representation=representation), tempfile.TemporaryDirectory() as project:
+                self.project = Path(project)
+                self.codex = self.project / ".codex"
+                self.codex.mkdir()
+                config = self.codex / "config.toml"
+                hooks = self.codex / "hooks.json"
+                config.write_text(TRUST)
+                if representation == "json":
+                    hooks.write_text('{"hooks": {}}')
+                self.cli("codex")
+                receipt_path = self.codex / "mcrt-codex-review-adapter-install.json"
+                receipt = json.loads(receipt_path.read_text())
+                command = receipt["config"]["entries"]["PreToolUse"]["handler"]["command"]
+                old_command = "python3.12 /old/mcrt_review_hook.py"
+                receipt["config"]["entries"]["PreToolUse"]["handler"]["command"] = old_command
+                receipt_path.write_text(json.dumps(receipt))
+                if representation == "toml":
+                    sibling = (
+                        '[[hooks.PreToolUse.hooks]]\ncommand = "echo sibling"\n'
+                        '[[hooks.PreToolUse]]\nmatcher = "Edit"\n'
+                        '[[hooks.PreToolUse.hooks]]\ncommand = "echo next"\n'
+                    )
+                    previous = config.read_text().replace(command, old_command, 1)
+                    config.write_text(previous.replace("[[hooks.PostToolUse]]", sibling + "[[hooks.PostToolUse]]"))
+                else:
+                    data = json.loads(hooks.read_text())
+                    groups = data["hooks"]["PreToolUse"]
+                    groups[0]["hooks"][0]["command"] = old_command
+                    groups[0]["hooks"].append({"command": "echo sibling"})
+                    groups.append({"matcher": "Edit", "hooks": [{"command": "echo next"}]})
+                    hooks.write_text(json.dumps(data))
+
+                def read_groups():
+                    parsed = tomllib.loads(config.read_text()) if representation == "toml" else json.loads(hooks.read_text())
+                    return parsed["hooks"]["PreToolUse"]
+
+                self.cli("codex", "--repair")
+                groups = read_groups()
+                self.assertEqual([entry["command"] for entry in groups[0]["hooks"]], [command, "echo sibling"])
+                self.assertEqual(groups[1]["hooks"][0]["command"], "echo next")
+                self.assertIn(TRUST, config.read_text())
+                self.cli("codex", "--verify")
+                if representation == "toml":
+                    # Remove the shared group's sibling so the uninstall shifts the next group.
+                    config.write_text(config.read_text().replace(
+                        '[[hooks.PreToolUse.hooks]]\ncommand = "echo sibling"\n', "",
+                    ))
+                self.assertIn("Re-review", self.cli("codex", "--uninstall").stderr)
+                remaining = "echo next" if representation == "toml" else "echo sibling"
+                self.assertEqual(read_groups()[0]["hooks"][0]["command"], remaining)
+                self.assertIn(TRUST, config.read_text())
+
+    def test_renamed_hook_is_ambiguous_but_removal_with_known_neighbor_is_safe(self):
+        for host, representation in (("codex", "toml"), ("codex", "json"), ("claude", "json")):
+            with self.subTest(host=host, representation=representation), tempfile.TemporaryDirectory() as project:
+                # Each run needs a fresh receipt in its own project.
+                self.project = Path(project)
+                self.codex, self.claude = self.project / ".codex", self.project / ".claude"
+                scope = self.codex if host == "codex" else self.claude
+                scope.mkdir()
+                config = scope / ("config.toml" if representation == "toml"
+                                  else "hooks.json" if host == "codex" else "settings.json")
+                if representation == "toml":
+                    baseline = '[[hooks.PreToolUse]]\nmatcher = "Edit"\n[[hooks.PreToolUse.hooks]]\ncommand = "echo keep"\n'
+                else:
+                    baseline = '{"hooks": {"PreToolUse": [{"matcher": "Edit", "hooks": [{"command": "echo keep"}]}]}}'
+                config.write_text(baseline)
+                self.cli(host)
+                exact = config.read_text()
+                renamed = exact.replace("mcrt_review_hook.py", "wrapper.py", 1) if host == "codex" else (
+                    exact.replace("mcrt_poster_guard_hook.py", "wrapper.py", 1)
+                )
+                config.write_text(renamed)
+                for operation in ((), ("--verify",), ("--repair",), ("--uninstall",)):
+                    result = self.cli(host, *operation, code=2)
+                    self.assertIn("ambiguous managed entry", result.stderr)
+                    self.assertEqual(config.read_text(), renamed)
+
+                if representation == "toml":
+                    start = exact.index("[[hooks.PreToolUse]]", len(baseline))
+                    end = exact.index("[[hooks.PostToolUse]]")
+                    config.write_text(exact[:start] + exact[end:])
+                else:
+                    data = json.loads(exact)
+                    data["hooks"]["PreToolUse"].pop()
+                    config.write_text(json.dumps(data))
+                self.cli(host, "--repair")
+                self.cli(host, "--verify")
+                self.cli(host, "--uninstall")
+                read = tomllib.loads if representation == "toml" else json.loads
+                self.assertEqual(read(config.read_text()), read(baseline))
 
     def test_codex_conflicting_mixed_scope_keeps_both_files(self):
         self.codex.mkdir()
@@ -163,6 +268,31 @@ class AdapterLifecycleTest(unittest.TestCase):
                 self.cli("claude", "--uninstall", code=2)
                 self.assertEqual(config.read_text(), changed)
 
+    def test_claude_legacy_relocation_preserves_scm_options_and_updates_skill(self):
+        self.cli("claude", "--scm-tool", "mcp__scm__write")
+        receipt_path = self.claude / "mcrt-claude-review-adapter-install.json"
+        settings = self.claude / "settings.json"
+        skill_path = "skills/mcrt-review/SKILL.md"
+        skill = self.claude / skill_path
+        poster = self.claude / "agents/mcrt-review-poster.md"
+        expected_skill, expected_poster = skill.read_bytes(), poster.read_bytes()
+        old_skill = expected_skill.replace(str(ROOT / "adapters/claude").encode(), b"/old/adapter")
+        self.assertNotEqual(old_skill, expected_skill)
+        skill.write_bytes(old_skill)
+        receipt = json.loads(receipt_path.read_text())
+        receipt["file_hashes"][skill_path] = hashlib.sha256(old_skill).hexdigest()
+        old_settings = settings.read_text().replace(str(ROOT / "adapters/claude"), "/old/adapter")
+        settings.write_text(old_settings)
+        receipt_path.write_text(json.dumps({
+            "schema_version": 1, "file_hashes": receipt["file_hashes"], "config_existed": False,
+            "config_edit": {"before": "", "after": old_settings, "action": "append"},
+        }))
+        self.cli("claude")
+        self.assertEqual(skill.read_bytes(), expected_skill)
+        self.assertEqual(poster.read_bytes(), expected_poster)
+        self.assertIn("mcp__scm__write", poster.read_text())
+        self.cli("claude", "--verify")
+
     def test_knowledge_codex_composes_with_toml_and_preserves_other_registry(self):
         self.codex.mkdir()
         config = self.codex / "config.toml"
@@ -174,6 +304,7 @@ class AdapterLifecycleTest(unittest.TestCase):
         flags = ("--host", "codex")
         self.cli("knowledge", *flags, "--dry-run")
         self.assertEqual(config.read_text(), base)
+        self.assertFalse((self.project / knowledge.LOCK_RELATIVE).exists())
         self.cli("knowledge", *flags)
         self.cli("knowledge", *flags, "--verify")
         self.cli("knowledge", code=2)
@@ -212,3 +343,74 @@ class AdapterLifecycleTest(unittest.TestCase):
         self.cli("knowledge", "--uninstall")
         self.cli("knowledge", "--host", "codex")
         self.assertIn("mcrt-knowledge", tomllib.loads((self.codex / "config.toml").read_text())["mcp_servers"])
+
+    def test_codex_knowledge_only_adopts_removable_toml_registrations(self):
+        self.codex.mkdir()
+        config = self.codex / "config.toml"
+        receipt = self.codex / knowledge.RECORD_NAME
+        entry = knowledge.server_entry(ROOT / "adapters/knowledge", self.project / knowledge.DEFAULT_KNOWLEDGE_ROOT)
+        table = knowledge._toml_server(entry)
+        label = "mcp_servers.mcrt-knowledge"
+        fields = table.splitlines()[1:]
+        dotted = "\n".join(f"{label}.{field}" for field in fields)
+        inline = f"{label} = {{ {', '.join(fields)} }}\n"
+        for before in (dotted, inline):
+            with self.subTest(before=before):
+                config.write_text(before)
+                result = self.cli("knowledge", "--host", "codex", code=2)
+                self.assertIn("cannot safely edit", result.stderr)
+                self.assertEqual(config.read_text(), before)
+                self.assertFalse(receipt.exists())
+        config.write_text(table)
+        self.cli("knowledge", "--host", "codex")
+        self.assertEqual(config.read_text(), table)
+        self.cli("knowledge", "--host", "codex", "--verify")
+        self.cli("knowledge", "--host", "codex", "--uninstall")
+        self.assertEqual(config.read_text().strip(), "")
+
+    def test_knowledge_uninstall_reports_renamed_mcp_aliases(self):
+        for host, config, scope in (
+            ("claude", self.project / ".mcp.json", self.claude),
+            ("codex", self.codex / "config.toml", self.codex),
+        ):
+            with self.subTest(host=host):
+                flags = ("--host", host)
+                self.cli("knowledge", *flags)
+                exact = config.read_text()
+                renamed = exact.replace("mcrt-knowledge", "project-knowledge")
+                config.write_text(renamed)
+                self.assertIn("another name", self.cli("knowledge", *flags, "--uninstall", code=2).stderr)
+                self.assertEqual(config.read_text(), renamed)
+                self.assertTrue((scope / knowledge.RECORD_NAME).exists())
+                config.write_text(exact)
+                self.cli("knowledge", *flags, "--uninstall")
+
+    def test_knowledge_serializes_opposing_host_plans_and_commits(self):
+        applying, contender, release = Event(), Event(), Event()
+        apply, lock = knowledge.apply, knowledge.file_lock
+
+        def pause_apply(edits):
+            applying.set()
+            if not release.wait(5):
+                raise ValueError("test did not release pending commit")
+            return apply(edits)
+
+        def observe_lock(path):
+            if applying.is_set():
+                contender.set()
+            return lock(path)
+
+        project = ["--project", str(self.project)]
+        with patch.object(knowledge, "apply", pause_apply), patch.object(knowledge, "file_lock", observe_lock):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                claude = pool.submit(knowledge.main, project)
+                try:
+                    self.assertTrue(applying.wait(5))
+                    codex = pool.submit(knowledge.main, [*project, "--host", "codex"])
+                    self.assertTrue(contender.wait(5))
+                finally:
+                    release.set()
+                self.assertEqual(claude.result(timeout=5), 0)
+                self.assertEqual(codex.result(timeout=5), 2)
+        self.assertTrue((self.project / ".mcp.json").exists())
+        self.assertFalse((self.codex / "config.toml").exists())

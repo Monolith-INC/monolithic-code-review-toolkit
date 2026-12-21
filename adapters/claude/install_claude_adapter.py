@@ -16,7 +16,7 @@ if str(ROOT) not in sys.path:
 from core.install_config import (
     apply, config_file, json_text, load_receipt, operation_flags, read_file, read_object, read_text, receipt_edit,
 )
-from core.install_hooks import hook_entry, hook_layout, json_hook_edit, snapshot
+from core.install_hooks import hook_entry, hook_layout, hook_neighbors, json_hook_edit, snapshot
 from core.install_review import plan_files, recorded_files
 
 AGENT_FILENAMES = (
@@ -44,6 +44,7 @@ SCM_READ_TOOLS_PLACEHOLDER = "__MCRT_SCM_READ_TOOLS__"
 HOOK_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
 SCRIPT = "mcrt_poster_guard_hook.py"
 MANAGED_FILES = (*(f"agents/{name}" for name in AGENT_FILENAMES), f"skills/{SKILL_NAME}/SKILL.md")
+SCM_AGENT_FILES = frozenset(f"agents/{name}" for name in AGENT_FILENAMES)
 
 
 def _adapter_root() -> Path:
@@ -82,6 +83,7 @@ def _config_record(record: dict, data: dict, exists: bool) -> dict:
     after = read_object(legacy["after"], "installed settings.json") if legacy else {}
     return {
         "entries": snapshot(after, HOOK_EVENTS, SCRIPT),
+        "neighbors": hook_neighbors(after, HOOK_EVENTS, SCRIPT),
         "layout": hook_layout(before),
         "existed": record.get("config_existed", exists),
     }
@@ -143,7 +145,7 @@ def run(args: argparse.Namespace, operation: str) -> int:
         if operation == "verify" and set(desired) != set(HOOK_EVENTS):
             raise ValueError("install record lacks one or more required hook events; run install")
         edit = json_hook_edit(contents, data, HOOK_EVENTS, SCRIPT, config["entries"], desired,
-                              operation, config["layout"])
+                              operation, config["layout"], neighbors=config.get("neighbors"))
 
         sources = _load_sources(adapter, options["scm_tool"], options["scm_read_tool"])
         legacy_tools = record.get("legacy_tools", bool(record and "options" not in record)) and not (
@@ -151,12 +153,12 @@ def run(args: argparse.Namespace, operation: str) -> int:
         )
         files, hashes = plan_files(
             base, MANAGED_FILES, sources, recorded_files(record, MANAGED_FILES), operation,
-            keep_legacy=legacy_tools,
+            keep_legacy=SCM_AGENT_FILES if legacy_tools else frozenset(),
         )
         keep = operation != "uninstall" or config["existed"] or bool(read_object(edit.after, str(config_path)))
         receipt = {
             "schema_version": 2, "adapter_root": str(adapter), "file_hashes": hashes, "options": options,
-            "config": {**config, "entries": desired}, "legacy_tools": legacy_tools,
+            "config": {**config, "entries": desired, "neighbors": edit.neighbors}, "legacy_tools": legacy_tools,
         }
         if args.dry_run:
             print(json_text({"action": operation, "config": str(config_path), "config_action": edit.action,
