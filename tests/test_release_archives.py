@@ -9,6 +9,7 @@ contract, and this test packages them exactly as the release workflow declares.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -19,13 +20,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
-HOSTS = ("codex", "claude")
+HOSTS = ("codex", "claude", "knowledge")
 
 
 def packaged_paths(host: str) -> list[str]:
     """The repository paths the release workflow puts in one orchestrator archive."""
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    marker = f"{host}-review-orchestrator.tar.gz"
+    suffix = "adapter" if host == "knowledge" else "review-orchestrator"
+    marker = f"{host}-{suffix}.tar.gz"
     assert marker in workflow, f"{marker} is not packaged by the release workflow"
     tail = workflow[workflow.index(marker):]
     paths: list[str] = []
@@ -58,7 +60,29 @@ class ReleaseArchiveTest(unittest.TestCase):
             with self.subTest(host=host):
                 paths = packaged_paths(host)
                 self.assertIn(f"adapters/{host}", paths)
-                self.assertIn("core", paths)
+                if host == "knowledge":
+                    self.assertIn("core/__init__.py", paths)
+                    self.assertIn("core/install_config.py", paths)
+                    self.assertIn("core/install_toml.py", paths)
+                else:
+                    self.assertIn("core", paths)
+
+    def test_each_extracted_installer_runs_from_another_directory(self):
+        for host in HOSTS:
+            with self.subTest(host=host), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                with tarfile.open(self.build(host, base)) as tar:
+                    tar.extractall(base / "extract", filter="data")
+                installer = base / "extract" / "adapters" / host / f"install_{host}_adapter.py"
+                project = base / "project with spaces"
+                project.mkdir()
+                scope = ["--host", "codex"] if host == "knowledge" else ["--scope", "project"]
+                args = [str(installer), *scope, "--project", str(project)]
+                env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+                for operation in ([], ["--verify"], ["--repair"], ["--uninstall"]):
+                    result = subprocess.run([sys.executable, *args, *operation], cwd=project, env=env,
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_each_extracted_adapter_imports_its_runtime(self):
         for host, module in (("codex", "mcrt_review_hook.py"), ("claude", "mcrt_poster_guard_hook.py")):

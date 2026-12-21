@@ -14,10 +14,28 @@ python3.12 -m pip install -e adapters/knowledge
 python3.12 adapters/knowledge/install_knowledge_adapter.py --project /path/to/repository
 ```
 
-The installer registers one stdio server named `mcrt-knowledge` in the project's `.mcp.json` and
-points it at `knowledge.root` from `.monolithic-code-review/sources.json`. Pass `--knowledge-root`
-to override, `--dry-run` to see the planned edit, or `--uninstall` to remove it. Uninstalling never
-touches the store itself.
+The default host writes the project `.mcp.json`. For Codex, choose the project
+`.codex/config.toml`:
+
+```bash
+python3.12 adapters/knowledge/install_knowledge_adapter.py --project /path/to/repository --host codex
+```
+
+Both routes register one stdio server named `mcrt-knowledge`. The installer uses
+`knowledge.root` from `.monolithic-code-review/sources.json` or the path passed
+with `--knowledge-root`. Add `--dry-run` to inspect the plan, `--verify` to check
+the recorded entry, `--repair` to restore a missing entry, or `--uninstall` to
+remove it. Use the same host for each operation. Install can adopt an exact
+existing entry. To change hosts, uninstall the old registration before
+installing the new one. Conflicts leave the current entry and store intact.
+
+Verification reads project files. Confirm the connection after handling the
+host's trust and approval prompts.
+[Codex MCP documentation](https://developers.openai.com/codex/mcp/),
+[Claude Code MCP documentation](https://code.claude.com/docs/en/mcp).
+
+Keep the full directory structure of the release archive when extracting it.
+The installer loads its shared configuration helpers from `core/`.
 
 `scripts/install-claude.sh` stages this adapter under `~/.claude/mcrt/adapters/knowledge` and marks
 it `requires_pip` in `~/.claude/mcrt/install.json`. It deliberately stops there: the `pip` line

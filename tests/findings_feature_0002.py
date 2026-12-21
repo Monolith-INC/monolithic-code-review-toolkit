@@ -25,11 +25,13 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from core.install_review import sha256
 from core.review_harness.checkpoints import (
     CheckpointError,
     abandon,
@@ -432,19 +434,20 @@ class CodexInstallerTest(unittest.TestCase):
                     continue
                 target.write_bytes(data)
 
-            record = Path(tmp) / "record.json"
+            record = base / CODEX_INSTALLER.RECORD_NAME
             record.write_text(json.dumps({"agent_hashes": {
-                name.removeprefix("agents/"): CODEX_INSTALLER._sha256(data)
+                name.removeprefix("agents/"): sha256(data)
                 for name, data in sources_map.items() if name.startswith("agents/")
             }}), encoding="utf-8")
 
-            config = Path(tmp) / "config.toml"
+            config = base / "config.toml"
             config.write_text("[agents]\nmax_depth = 40\n", encoding="utf-8")
 
-            try:
-                CODEX_INSTALLER._preflight(base, config, record, sources_map)
-            except ValueError as error:
-                self.fail(f"a previous-release install could not be upgraded: {error}")
+            result = subprocess.run(
+                [sys.executable, CODEX_INSTALLER.__file__, "--codex-home", str(base)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_the_generated_config_is_parseable_with_an_awkward_path(self):
         """install_codex_adapter.py:107 interpolates a filesystem path straight

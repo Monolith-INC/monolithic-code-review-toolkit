@@ -116,7 +116,7 @@ skills directory containing `.claude-plugin/plugin.json`, with no marketplace an
 
 ```bash
 mkdir -p ~/.claude/skills/monolithic-code-review-toolkit
-tar -xzf monolithic-code-review-toolkit-0.6.0-claude.tar.gz \
+tar -xzf monolithic-code-review-toolkit-0.6.1-claude.tar.gz \
   --strip-components=1 -C ~/.claude/skills/monolithic-code-review-toolkit payload
 ```
 
@@ -153,7 +153,7 @@ repository-backed install, even when the checkout matches a tagged release.
 Alternatively, install from the compiled release payload:
 
 ```bash
-tar -xzf monolithic-code-review-toolkit-0.6.0-codex.tar.gz
+tar -xzf monolithic-code-review-toolkit-0.6.1-codex.tar.gz
 ```
 
 The extracted `payload/` contains `.codex-plugin/plugin.json` and `skills/`. Codex also reads the
@@ -176,6 +176,18 @@ posting agents and safely sets `agents.max_depth = 2`. The root session retains
 approval ownership, so no PR comment is posted without an explicit approved
 finding list. See [the adapter guide](adapters/codex/README.md) for input,
 quota-pause, resume, uninstall, and provider-capability contracts.
+
+The installer uses an existing `hooks.json` for the scope. Codex's
+`[hooks.state]` tables can remain alongside it in `config.toml`. An update
+keeps the existing handler positions. If an uninstall shifts another handler,
+the installer asks you to re-review the remaining hooks with `/hooks`.
+Codex manages project and hook trust.
+Before installing or repairing inline hooks in `config.toml`, the installer
+checks that it can later remove them while preserving other handlers. Use
+separate `[[hooks.<event>.hooks]]` tables for handlers in a shared matcher group.
+If a recorded hook is missing and an unfamiliar handler appears in the same
+event, the review adapter asks you to resolve the ambiguity before reinstall,
+repair, or uninstall.
 
 Tagged releases also ship `monolithic-code-review-toolkit-<version>-codex-review-orchestrator.tar.gz`.
 Extract it beside a trusted checkout and run the same installer from the
@@ -218,6 +230,8 @@ three write tools, with ranking, backlinks, bounded output, and version-checked 
 ```bash
 python3.12 -m pip install -e adapters/knowledge
 python3.12 adapters/knowledge/install_knowledge_adapter.py --project /path/to/repository
+# Codex project configuration
+python3.12 adapters/knowledge/install_knowledge_adapter.py --project /path/to/repository --host codex
 ```
 
 The store works without it. Its layout is deterministic, so `catalog.tsv` plus `grep` reaches the
@@ -225,6 +239,21 @@ same facts on any host — lexical addressing first is the design, not a fallbac
 only component with third-party Python dependencies; everything else runs from a checkout with
 nothing installed. That is why the curl installer stages it but never installs its dependencies:
 `review-setup` asks before running `pip`, because the environment it lands in is your choice.
+The selected host can check, repair, or remove the registration with `--verify`,
+`--repair`, or `--uninstall`. Keep the archive's directory structure when
+extracting it so the installer can load the shared helpers.
+
+Use one knowledge registration per project. The two host installers share the
+project's `.monolithic-code-review/.mcrt-knowledge-registration.lock` file for
+registration changes. Keep this local lock file in place while an installer
+could be running. A renamed server that still invokes the knowledge script
+must be resolved before uninstall can complete.
+
+For Codex, use a standalone `[mcp_servers.mcrt-knowledge]` table if supplying a
+registration for adoption. Its fields can include an inline `env` table. A
+server defined solely with dotted assignments or as an inline table cannot
+be adopted because the installer cannot remove it safely.
+
 Tagged releases ship `monolithic-code-review-toolkit-<version>-knowledge-adapter.tar.gz`. See
 [the adapter guide](adapters/knowledge/README.md).
 

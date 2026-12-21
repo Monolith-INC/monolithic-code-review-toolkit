@@ -11,6 +11,8 @@ import unittest
 from argparse import Namespace
 from pathlib import Path
 
+from core.install_hooks import hook_layout, json_hook_edit
+
 ADAPTER = Path(__file__).resolve().parents[1]
 
 _spec = importlib.util.spec_from_file_location("install_claude_adapter", ADAPTER / "install_claude_adapter.py")
@@ -79,7 +81,10 @@ class ConfigEditTest(unittest.TestCase):
 
     def test_matcher_change_replaces_rather_than_duplicates(self):
         once = INSTALL.plan_config_edit("", ADAPTER, "Bash").after
-        edit = INSTALL.plan_config_edit(once, ADAPTER, "Bash|.*pr.*")
+        data = json.loads(once)
+        edit = json_hook_edit(once, data, INSTALL.HOOK_EVENTS, INSTALL.SCRIPT,
+                              INSTALL._desired(ADAPTER, "Bash"), INSTALL._desired(ADAPTER, "Bash|.*pr.*"),
+                              "install", hook_layout(data))
         self.assertEqual(edit.action, "replace")
         self.assertEqual(len(json.loads(edit.after)["hooks"]["PreToolUse"]), 1)
 
@@ -108,7 +113,10 @@ class ConfigEditTest(unittest.TestCase):
 
     def test_a_matcher_change_replaces_the_entry_in_every_event(self):
         once = INSTALL.plan_config_edit("", ADAPTER, "Bash").after
-        edit = INSTALL.plan_config_edit(once, ADAPTER, "Bash|.*pr.*")
+        data = json.loads(once)
+        edit = json_hook_edit(once, data, INSTALL.HOOK_EVENTS, INSTALL.SCRIPT,
+                              INSTALL._desired(ADAPTER, "Bash"), INSTALL._desired(ADAPTER, "Bash|.*pr.*"),
+                              "install", hook_layout(data))
         self.assertEqual(edit.action, "replace")
         settings = json.loads(edit.after)
         for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):

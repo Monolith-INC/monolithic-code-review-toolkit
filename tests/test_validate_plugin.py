@@ -151,6 +151,13 @@ class TestVersionLockstep(ValidatorTestCase):
         path.write_text(json.dumps(manifest), encoding="utf-8")
         self.assert_error_matching("plugin.json version")
 
+    def test_rejects_cursor_marketplace_version_drift(self) -> None:
+        path = self.tmp / CURSOR_MARKETPLACE_PATH
+        marketplace = json.loads(path.read_text(encoding="utf-8"))
+        marketplace["plugins"][0]["version"] = "9.9.9"
+        path.write_text(json.dumps(marketplace), encoding="utf-8")
+        self.assert_error_matching("plugin version '9.9.9' != VERSION")
+
     def test_rejects_non_semantic_version(self) -> None:
         (self.tmp / "VERSION").write_text("v1\n", encoding="utf-8")
         self.assert_error_matching("not semantic")
