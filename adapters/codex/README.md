@@ -16,14 +16,22 @@ python3.12 adapters/codex/install_codex_adapter.py --scope project --project /pa
 python3.12 adapters/codex/install_codex_adapter.py --scope user
 ```
 
-Use `--dry-run` to inspect the exact target. The installer refuses to overwrite
-unmanaged agents, records hashes for its own files, sets `agents.max_depth` to
-at least two with a surgical TOML edit, and restores only its own change during
-uninstall:
+Use `--dry-run` to inspect the target without writing. The installer uses an
+existing `hooks.json` or registers inline hooks in `config.toml`. A mixed scope
+is repaired automatically when every inline hook belongs to this adapter
+and the JSON file has no duplicate MCRT hooks. Resolve other mixed scopes
+before installing. The installer also raises `agents.max_depth` to at least two.
 
-```bash
-python3.12 adapters/codex/install_codex_adapter.py --scope project --project /path/to/repository --uninstall
-```
+Repeat the install command to adopt a matching registration or refresh the
+receipt. Add `--verify` to check the recorded configuration and installed files,
+`--repair` to recreate missing managed items, or `--uninstall` to remove verified
+managed entries and restore the previous depth if the installer changed it.
+Conflicts leave the configuration unchanged.
+
+Project hooks require project trust. Review changed hook definitions with
+`/hooks` in Codex. Installer verification checks files on disk, while Codex
+decides whether the hooks are trusted and loaded.
+[Codex hooks documentation](https://developers.openai.com/codex/hooks/)
 
 Restart Codex after installation. The installer adds an `mcrt-review` entry
 skill as well as the custom agents, so the root session has a stable invocation

@@ -60,16 +60,18 @@ python3.12 adapters/claude/install_claude_adapter.py --scope project --project /
 python3.12 adapters/claude/install_claude_adapter.py --scope user
 ```
 
-Use `--dry-run` to inspect the exact target. The installer refuses to overwrite
-unmanaged agents or skills, records hashes for its own files, registers a
-`PreToolUse` hook with a surgical `settings.json` edit that preserves unrelated
-keys and other hooks, and restores only its own change during uninstall:
+Use `--dry-run` to inspect the target without writing. The installer manages one
+command handler each for `PreToolUse`, `PostToolUse`, and `PostToolUseFailure`.
+It preserves neighboring handlers, including ones in the same matcher group.
 
-```bash
-python3.12 adapters/claude/install_claude_adapter.py --scope project --project /path/to/repository --uninstall
-```
+Repeat the install command to adopt exact entries or refresh its receipt. Add
+`--verify` to check the recorded files and handlers, `--repair` to recreate
+missing managed items, or `--uninstall` to remove verified managed entries.
+The installer reports modified managed files or handlers and leaves them intact.
 
-Restart Claude Code, or run `/reload-skills`, after installing.
+Restart Claude Code or run `/reload-skills` after installing. Inspect registered
+hooks with `/hooks` and handle workspace trust in Claude Code.
+[Claude Code hooks reference](https://code.claude.com/docs/en/hooks)
 
 ### Provider tools for the poster
 

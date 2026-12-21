@@ -175,10 +175,17 @@ stage_adapter() {
   # PreToolUse hook exits non-zero, which the host treats as a non-blocking hook
   # error — every guarded pull-request write would then be permitted. A staged
   # install that silently disables the approval gate is worse than no install.
-  if grep -rqs -e "^from core\." -e "^import core" "${destination}"; then
+  if grep -rqs -e "^from core\.review_harness" -e "^import core\.review_harness" "${destination}"; then
     [[ -d "${ADAPTER_HOME}/core/review_harness" ]] || {
       echo "error: the ${name} adapter imports 'core' but the archive staged no core/;" >&2
       echo "       refusing to leave a guard that cannot load and would fail open" >&2
+      exit 1
+    }
+  fi
+  # Check the installer modules independently of the review hook runtime.
+  if grep -qs '^from core\.install_' "${destination}/${installer}"; then
+    [[ -f "${ADAPTER_HOME}/core/install_config.py" ]] || {
+      echo "error: staged ${name} adapter has no shared installer helpers" >&2
       exit 1
     }
   fi

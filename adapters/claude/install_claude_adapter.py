@@ -1,15 +1,23 @@
 #!/usr/bin/env python3.12
-"""Install or uninstall the Monolithic Code Review Toolkit Claude adapter."""
+"""Install, verify, repair, or uninstall the MCRT Claude review adapter."""
 
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
 import os
+import shlex
 import sys
-from dataclasses import asdict, dataclass
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from core.install_config import (
+    apply, config_file, json_text, load_receipt, operation_flags, read_file, read_object, read_text, receipt_edit,
+)
+from core.install_hooks import hook_entry, hook_layout, json_hook_edit, snapshot
+from core.install_review import plan_files, recorded_files
 
 AGENT_FILENAMES = (
     "mcrt-review-discovery.md",
@@ -34,30 +42,8 @@ SCM_READ_TOOLS_PLACEHOLDER = "__MCRT_SCM_READ_TOOLS__"
 # post events resolve that authorization. Registering only PreToolUse would
 # leave every authorization pending forever.
 HOOK_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
-MANUAL_SNIPPET = """{
-  "hooks": {
-    "PreToolUse": [
-      {"matcher": "<matcher>", "hooks": [{"type": "command", "command": "python3.12 <adapter>/mcrt_poster_guard_hook.py", "timeout": 5}]}
-    ],
-    "PostToolUse": [
-      {"matcher": "<matcher>", "hooks": [{"type": "command", "command": "python3.12 <adapter>/mcrt_poster_guard_hook.py", "timeout": 5}]}
-    ],
-    "PostToolUseFailure": [
-      {"matcher": "<matcher>", "hooks": [{"type": "command", "command": "python3.12 <adapter>/mcrt_poster_guard_hook.py", "timeout": 5}]}
-    ]
-  }
-}"""
-
-
-@dataclass(frozen=True)
-class ConfigEdit:
-    action: str
-    before: str
-    after: str
-
-
-def _sha256(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+SCRIPT = "mcrt_poster_guard_hook.py"
+MANAGED_FILES = (*(f"agents/{name}" for name in AGENT_FILENAMES), f"skills/{SKILL_NAME}/SKILL.md")
 
 
 def _adapter_root() -> Path:
@@ -66,68 +52,50 @@ def _adapter_root() -> Path:
 
 def _paths(args: argparse.Namespace) -> tuple[Path, Path, Path]:
     if args.scope == "user":
-        base = Path(args.claude_home or os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+        base = Path(args.claude_home or os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser().resolve()
     else:
         base = Path(args.project or Path.cwd()).expanduser().resolve() / ".claude"
-    base = base.expanduser().resolve()
+        if base.is_symlink():
+            raise ValueError(f"project settings directory is a symlink: {base}")
     return base, base / "settings.json", base / RECORD_NAME
 
 
 def hook_command(adapter_root: Path) -> str:
-    return f"python3.12 {adapter_root / 'mcrt_poster_guard_hook.py'}"
+    return f"python3.12 {shlex.quote(str(adapter_root / SCRIPT))}"
 
 
-def _hook_entry(adapter_root: Path, matcher: str) -> dict:
+def _desired(adapter_root: Path, matcher: str) -> dict:
+    return dict.fromkeys(HOOK_EVENTS, hook_entry(hook_command(adapter_root), matcher))
+
+
+def plan_config_edit(contents: str, adapter_root: Path, matcher: str):
+    data = read_object(contents, "settings.json")
+    return json_hook_edit(contents, data, HOOK_EVENTS, SCRIPT, {}, _desired(adapter_root, matcher),
+                          "install", hook_layout(data))
+
+
+def _config_record(record: dict, data: dict, exists: bool) -> dict:
+    if record.get("schema_version") == 2:
+        return record["config"]
+    legacy = record.get("config_edit", {})
+    before = read_object(legacy["before"], "previous settings.json") if legacy else data
+    after = read_object(legacy["after"], "installed settings.json") if legacy else {}
     return {
-        "matcher": matcher,
-        "hooks": [{"type": "command", "command": hook_command(adapter_root), "timeout": 5}],
+        "entries": snapshot(after, HOOK_EVENTS, SCRIPT),
+        "layout": hook_layout(before),
+        "existed": record.get("config_existed", exists),
     }
 
 
-def _entry_is_ours(entry: object, command: str) -> bool:
-    return (
-        isinstance(entry, dict)
-        and any(
-            isinstance(hook, dict) and hook.get("command") == command
-            for hook in entry.get("hooks", []) if isinstance(entry.get("hooks"), list)
-        )
-    )
-
-
-def plan_config_edit(contents: str, adapter_root: Path, matcher: str) -> ConfigEdit:
-    command = hook_command(adapter_root)
-    if not contents.strip():
-        settings: dict = {}
-    else:
-        try:
-            settings = json.loads(contents)
-        except json.JSONDecodeError as error:
-            raise ValueError(f"settings.json is not valid JSON: {error}") from error
-        if not isinstance(settings, dict):
-            raise ValueError("settings.json root must be an object")
-    hooks = settings.setdefault("hooks", {})
-    if not isinstance(hooks, dict):
-        raise ValueError("settings.json 'hooks' must be an object")
-    entry = _hook_entry(adapter_root, matcher)
-    actions: set[str] = set()
-    for event in HOOK_EVENTS:
-        registered = hooks.setdefault(event, [])
-        if not isinstance(registered, list):
-            raise ValueError(f"settings.json 'hooks.{event}' must be a list")
-        existing = [index for index, item in enumerate(registered) if _entry_is_ours(item, command)]
-        if len(existing) > 1:
-            raise ValueError(f"settings.json already contains more than one managed MCRT hook entry in {event}")
-        if not existing:
-            registered.append(entry)
-            actions.add("append")
-        elif registered[existing[0]] != entry:
-            registered[existing[0]] = entry
-            actions.add("replace")
-    if not actions:
-        return ConfigEdit("none", contents, contents)
-    action = "append" if "append" in actions else "replace"
-    after = json.dumps(settings, indent=2) + "\n"
-    return ConfigEdit(action, contents, after)
+def _options(args: argparse.Namespace, record: dict, configuration: dict) -> dict:
+    entries = configuration["entries"]
+    prior = record.get("options", {})
+    recorded_matcher = next((entry["matcher"] for entry in entries.values()), DEFAULT_HOOK_MATCHER)
+    return {
+        "matcher": args.matcher if args.matcher is not None else prior.get("matcher", recorded_matcher),
+        "scm_tool": args.scm_tool or prior.get("scm_tool", []),
+        "scm_read_tool": args.scm_read_tool or prior.get("scm_read_tool", []),
+    }
 
 
 def _load_sources(
@@ -154,105 +122,65 @@ def _load_sources(
     return sources
 
 
-def _preflight(
-    base: Path, config_path: Path, record_path: Path, sources: dict[str, bytes],
-    adapter_root: Path, matcher: str,
-) -> tuple[ConfigEdit, dict]:
-    expected_hashes = {name: _sha256(data) for name, data in sources.items()}
-    before = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
-    if record_path.exists():
-        record = json.loads(record_path.read_text(encoding="utf-8"))
-        if record.get("file_hashes") != expected_hashes:
-            raise ValueError(f"an incompatible managed install record already exists: {record_path}")
-        for name, digest in expected_hashes.items():
-            path = base / name
-            if not path.is_file() or _sha256(path.read_bytes()) != digest:
-                raise ValueError(f"a managed adapter file changed after installation: {path}")
-        return plan_config_edit(before, adapter_root, matcher), record
-    for name, data in sources.items():
-        destination = base / name
-        if destination.exists() and destination.read_bytes() != data:
-            raise ValueError(f"refusing to overwrite unmanaged file: {destination}")
-    edit = plan_config_edit(before, adapter_root, matcher)
-    return edit, {
-        "schema_version": 1,
-        "adapter_root": str(adapter_root),
-        "file_hashes": expected_hashes,
-        "config_existed": config_path.exists(),
-        "config_edit": asdict(edit),
-    }
+def run(args: argparse.Namespace, operation: str) -> int:
+    try:
+        base, config_path, record_path = _paths(args)
+        raw_receipt = read_file(record_path)
+        record = load_receipt(raw_receipt, record_path)
+        if not record and operation in ("verify", "repair", "uninstall"):
+            if operation == "uninstall":
+                print(f"No managed MCRT Claude review adapter install found at {record_path}")
+                return 0
+            raise ValueError(f"no install record at {record_path}; run install first")
+
+        raw = read_file(config_path)
+        contents = read_text(raw)
+        data = read_object(contents, str(config_path))
+        config = _config_record(record, data, raw is not None)
+        options = _options(args, record, config)
+        adapter = _adapter_root()
+        desired = config["entries"] if operation in ("verify", "uninstall") else _desired(adapter, options["matcher"])
+        if operation == "verify" and set(desired) != set(HOOK_EVENTS):
+            raise ValueError("install record lacks one or more required hook events; run install")
+        edit = json_hook_edit(contents, data, HOOK_EVENTS, SCRIPT, config["entries"], desired,
+                              operation, config["layout"])
+
+        sources = _load_sources(adapter, options["scm_tool"], options["scm_read_tool"])
+        legacy_tools = record.get("legacy_tools", bool(record and "options" not in record)) and not (
+            args.scm_tool or args.scm_read_tool
+        )
+        files, hashes = plan_files(
+            base, MANAGED_FILES, sources, recorded_files(record, MANAGED_FILES), operation,
+            keep_legacy=legacy_tools,
+        )
+        keep = operation != "uninstall" or config["existed"] or bool(read_object(edit.after, str(config_path)))
+        receipt = {
+            "schema_version": 2, "adapter_root": str(adapter), "file_hashes": hashes, "options": options,
+            "config": {**config, "entries": desired}, "legacy_tools": legacy_tools,
+        }
+        if args.dry_run:
+            print(json_text({"action": operation, "config": str(config_path), "config_action": edit.action,
+                             "files": sorted(sources), "scm_tools": options["scm_tool"],
+                             "scm_read_tools": options["scm_read_tool"]}), end="")
+            return 0
+        if operation != "verify":
+            apply((*files, config_file(config_path, raw, edit.after, keep=keep),
+                   receipt_edit(record_path, raw_receipt, receipt, operation)))
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"Blocked: {error}", file=sys.stderr)
+        return 2
+    print(f"MCRT Claude adapter {operation} complete in {base}")
+    if operation != "uninstall":
+        print("Review the registered guard with Claude Code /hooks and accept workspace trust in Claude Code.")
+    return 0
 
 
 def install(args: argparse.Namespace) -> int:
-    base, config_path, record_path = _paths(args)
-    adapter_root = _adapter_root()
-    try:
-        sources = _load_sources(adapter_root, args.scm_tool, args.scm_read_tool)
-        edit, record = _preflight(base, config_path, record_path, sources, adapter_root, args.matcher)
-    except (OSError, ValueError, json.JSONDecodeError) as error:
-        print(f"Blocked: {error}", file=sys.stderr)
-        print(f"Manual configuration if needed:\n{MANUAL_SNIPPET}", file=sys.stderr)
-        return 2
-    if args.dry_run:
-        print(json.dumps({
-            "action": "install", "base": str(base), "files": sorted(sources),
-            "config_action": edit.action, "scm_tools": args.scm_tool,
-            "scm_read_tools": args.scm_read_tool,
-        }, indent=2))
-        return 0
-    for name, data in sources.items():
-        destination = base / name
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(data)
-    if edit.action != "none":
-        config_path.parent.mkdir(parents=True, exist_ok=True)
-        config_path.write_text(edit.after, encoding="utf-8")
-    record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    print(f"Installed MCRT Claude review adapter in {base}")
-    print(f"Registered poster guard for {', '.join(HOOK_EVENTS)} in {config_path} ({edit.action})")
-    if not args.scm_tool:
-        print("No --scm-tool given: the poster ships without provider MCP tools, which is correct "
-              "for CLI-based providers. Add them for an MCP-based provider and reinstall.")
-    if not args.scm_read_tool:
-        print("No --scm-read-tool given: discovery and validator can verify only shell-reachable "
-              "capabilities, and will report MCP-based ones as unverified.")
-    return 0
+    return run(args, "install")
 
 
 def uninstall(args: argparse.Namespace) -> int:
-    base, config_path, record_path = _paths(args)
-    if not record_path.is_file():
-        print(f"No managed MCRT Claude review adapter install found at {record_path}")
-        return 0
-    try:
-        record = json.loads(record_path.read_text(encoding="utf-8"))
-        for name, digest in record["file_hashes"].items():
-            path = base / name
-            if not path.is_file() or _sha256(path.read_bytes()) != digest:
-                raise ValueError(f"managed file changed after installation: {path}")
-        edit = ConfigEdit(**record["config_edit"])
-        contents = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
-        if edit.action != "none" and contents != edit.after:
-            raise ValueError("settings.json changed after installation; refusing to overwrite it")
-    except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
-        print(f"Blocked: {error}", file=sys.stderr)
-        return 2
-    if args.dry_run:
-        print(json.dumps({"action": "uninstall", "base": str(base)}, indent=2))
-        return 0
-    for name in record["file_hashes"]:
-        (base / name).unlink()
-    skill_dir = base / "skills" / SKILL_NAME
-    if skill_dir.is_dir() and not any(skill_dir.iterdir()):
-        skill_dir.rmdir()
-    if edit.action != "none":
-        if not record["config_existed"] and edit.before == "":
-            config_path.unlink(missing_ok=True)
-        else:
-            config_path.write_text(edit.before, encoding="utf-8")
-    record_path.unlink()
-    print(f"Uninstalled MCRT Claude review adapter from {base}")
-    return 0
+    return run(args, "uninstall")
 
 
 def parse_args() -> argparse.Namespace:
@@ -261,33 +189,31 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--project", help="Project root for --scope project (defaults to cwd)")
     parser.add_argument("--claude-home", help=argparse.SUPPRESS)
     parser.add_argument(
-        "--scm-tool", action="append", default=[], metavar="TOOL",
+        "--scm-tool", action="append", default=None, metavar="TOOL",
         help="MCP tool the poster may call to write pull-request comments. Repeatable. "
              "Omit for CLI-based providers, which post through Bash.",
     )
     parser.add_argument(
-        "--scm-read-tool", action="append", default=[], metavar="TOOL",
+        "--scm-read-tool", action="append", default=None, metavar="TOOL",
         help="Read-only MCP tool the discovery and validator workers may call to inspect pull "
              "requests and work items. Repeatable. Without it those workers can verify only "
              "capabilities reachable through the shell, and will report MCP-based ones as "
              "unverified rather than guessing.",
     )
     parser.add_argument(
-        "--matcher", default=DEFAULT_HOOK_MATCHER,
+        "--matcher", default=None,
         help="PreToolUse matcher for the poster guard. The hook self-filters, so a broader "
              "matcher is safe but costs a process spawn per matched call.",
     )
-    parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--uninstall", action="store_true")
+    operation_flags(parser)
     return parser.parse_args()
-
 
 def main() -> None:
     args = parse_args()
     if args.scope == "user" and args.project:
         print("--project is only valid with --scope project", file=sys.stderr)
         raise SystemExit(2)
-    raise SystemExit(uninstall(args) if args.uninstall else install(args))
+    raise SystemExit(run(args, args.operation))
 
 
 if __name__ == "__main__":

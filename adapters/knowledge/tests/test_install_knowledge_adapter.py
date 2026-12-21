@@ -83,13 +83,23 @@ class ResolveRootTest(unittest.TestCase):
         self.assertIn("review-setup", str(caught.exception))
 
 
+def plan_config_edit(contents, adapter, knowledge, *, previous=None):
+    return INSTALLER._plan(contents, "claude", previous, INSTALLER.server_entry(adapter, knowledge),
+                           "install", keep_registry=False)
+
+
+def plan_removal(contents, adapter):
+    return INSTALLER._plan(contents, "claude", INSTALLER.server_entry(adapter, Path("/repo/knowledge")),
+                           None, "uninstall", keep_registry=False)
+
+
 class ConfigEditTest(unittest.TestCase):
     def setUp(self):
         self.adapter = Path("/opt/mcrt/adapters/knowledge")
         self.knowledge = Path("/repo/.monolithic-code-review/knowledge")
 
     def test_appends_into_an_empty_config(self):
-        edit = INSTALLER.plan_config_edit("", self.adapter, self.knowledge)
+        edit = plan_config_edit("", self.adapter, self.knowledge)
         self.assertEqual(edit.action, "append")
         entry = json.loads(edit.after)["mcpServers"]["mcrt-knowledge"]
         self.assertEqual(entry["env"]["MCRT_KNOWLEDGE_ROOT"], str(self.knowledge))
@@ -97,65 +107,66 @@ class ConfigEditTest(unittest.TestCase):
 
     def test_preserves_other_servers(self):
         before = json.dumps({"mcpServers": {"linear": {"type": "streamable-http", "url": "https://x"}}})
-        edit = INSTALLER.plan_config_edit(before, self.adapter, self.knowledge)
+        edit = plan_config_edit(before, self.adapter, self.knowledge)
         servers = json.loads(edit.after)["mcpServers"]
         self.assertIn("linear", servers)
         self.assertIn("mcrt-knowledge", servers)
 
     def test_reinstalling_the_same_entry_is_a_no_op(self):
-        first = INSTALLER.plan_config_edit("", self.adapter, self.knowledge)
-        second = INSTALLER.plan_config_edit(first.after, self.adapter, self.knowledge)
+        first = plan_config_edit("", self.adapter, self.knowledge)
+        second = plan_config_edit(first.after, self.adapter, self.knowledge)
         self.assertEqual(second.action, "none")
         self.assertEqual(second.after, first.after)
 
     def test_a_changed_knowledge_root_replaces_the_entry(self):
-        first = INSTALLER.plan_config_edit("", self.adapter, self.knowledge)
-        second = INSTALLER.plan_config_edit(first.after, self.adapter, Path("/repo/AI_Codex/Project_Knowledge"))
+        first = plan_config_edit("", self.adapter, self.knowledge)
+        second = plan_config_edit(first.after, self.adapter, Path("/repo/AI_Codex/Project_Knowledge"),
+                                  previous=INSTALLER.server_entry(self.adapter, self.knowledge))
         self.assertEqual(second.action, "replace")
 
     def test_refuses_to_overwrite_an_unmanaged_entry(self):
         before = json.dumps({"mcpServers": {"mcrt-knowledge": {"command": "somethingelse"}}})
         with self.assertRaises(ValueError) as caught:
-            INSTALLER.plan_config_edit(before, self.adapter, self.knowledge)
-        self.assertIn("unmanaged", str(caught.exception))
+            plan_config_edit(before, self.adapter, self.knowledge)
+        self.assertIn("conflicting entry", str(caught.exception))
 
     def test_rejects_malformed_json(self):
         with self.assertRaises(ValueError):
-            INSTALLER.plan_config_edit("{not json", self.adapter, self.knowledge)
+            plan_config_edit("{not json", self.adapter, self.knowledge)
 
     def test_rejects_a_non_object_servers_key(self):
         with self.assertRaises(ValueError):
-            INSTALLER.plan_config_edit(json.dumps({"mcpServers": []}), self.adapter, self.knowledge)
+            plan_config_edit(json.dumps({"mcpServers": []}), self.adapter, self.knowledge)
 
 
 class RemovalTest(unittest.TestCase):
     def setUp(self):
         self.adapter = Path("/opt/mcrt/adapters/knowledge")
-        self.installed = INSTALLER.plan_config_edit(
+        self.installed = plan_config_edit(
             json.dumps({"mcpServers": {"linear": {"url": "https://x"}}}),
             self.adapter,
             Path("/repo/knowledge"),
         ).after
 
     def test_removes_only_our_entry(self):
-        edit = INSTALLER.plan_removal(self.installed, self.adapter)
+        edit = plan_removal(self.installed, self.adapter)
         self.assertEqual(edit.action, "remove")
         servers = json.loads(edit.after)["mcpServers"]
         self.assertNotIn("mcrt-knowledge", servers)
         self.assertIn("linear", servers)
 
     def test_absent_entry_is_a_no_op(self):
-        edit = INSTALLER.plan_removal(json.dumps({"mcpServers": {}}), self.adapter)
+        edit = plan_removal(json.dumps({"mcpServers": {}}), self.adapter)
         self.assertEqual(edit.action, "none")
 
     def test_leaves_an_unmanaged_entry_alone(self):
         before = json.dumps({"mcpServers": {"mcrt-knowledge": {"command": "somethingelse"}}})
         with self.assertRaises(ValueError):
-            INSTALLER.plan_removal(before, self.adapter)
+            plan_removal(before, self.adapter)
 
     def test_drops_the_servers_key_when_it_empties(self):
-        only_ours = INSTALLER.plan_config_edit("", self.adapter, Path("/repo/knowledge")).after
-        edit = INSTALLER.plan_removal(only_ours, self.adapter)
+        only_ours = plan_config_edit("", self.adapter, Path("/repo/knowledge")).after
+        edit = plan_removal(only_ours, self.adapter)
         self.assertNotIn("mcpServers", json.loads(edit.after))
 
 

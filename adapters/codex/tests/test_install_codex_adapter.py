@@ -6,8 +6,11 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
+
+from core.install_review import sha256
 
 
 ADAPTER = Path(__file__).resolve().parents[1]
@@ -141,27 +144,30 @@ class LegacyRecordTest(unittest.TestCase):
             target = base / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(b"tampered" if edited else data)
-        record = tmp / "record.json"
+        record = base / INSTALLER.RECORD_NAME
         record.write_text(json.dumps({"agent_hashes": {
-            name.removeprefix("agents/"): INSTALLER._sha256(data)
+            name.removeprefix("agents/"): sha256(data)
             for name, data in sources.items() if name.startswith("agents/")
         }}), encoding="utf-8")
-        config = tmp / "config.toml"
+        config = base / "config.toml"
         config.write_text("[agents]\nmax_depth = 40\n", encoding="utf-8")
         return base, config, record, sources
 
     def test_a_previous_release_install_upgrades_to_file_hashes(self):
         with tempfile.TemporaryDirectory() as tmp:
             base, config, record, sources = self.legacy(Path(tmp))
-            edit, upgraded = INSTALLER._preflight(base, config, record, sources)
-            self.assertEqual(upgraded["file_hashes"], {name: INSTALLER._sha256(data) for name, data in sources.items()})
-            self.assertEqual(edit.before, "[agents]\nmax_depth = 40\n")
+            result = subprocess.run([sys.executable, str(INSTALLER_PATH), "--codex-home", str(base)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            upgraded = json.loads(record.read_text())
+            self.assertEqual(upgraded["file_hashes"], {name: sha256(data) for name, data in sources.items()})
+            self.assertEqual(tomllib.loads(config.read_text())["agents"]["max_depth"], 40)
 
     def test_a_previous_release_install_with_an_edited_agent_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             base, config, record, sources = self.legacy(Path(tmp), edited=True)
-            with self.assertRaises(ValueError):
-                INSTALLER._preflight(base, config, record, sources)
+            result = subprocess.run([sys.executable, str(INSTALLER_PATH), "--codex-home", str(base)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("refusing to overwrite", result.stderr)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,8 @@
 
 ## Version history
 
+- **0.6.1** — Repair and remove review hooks and knowledge registrations by managed entry.
+  Support project-scoped Codex TOML knowledge registration and preserve host trust decisions.
 - **0.6.0** — Add a one-command Claude Code installer that also stages the companion adapters and
   records a staging manifest, and move per-repository adapter wiring into `review-setup`, which is
   the only step that holds the inputs those installers need — the SCM capability mapping and the

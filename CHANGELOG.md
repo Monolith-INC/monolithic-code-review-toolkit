@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1]
+
+### Fixed
+
+- Codex uses one hook representation in each installed scope. Both review adapter installers
+  track individual hook handlers and files, support verification and repair, and preserve
+  neighboring configuration during uninstall.
+- The knowledge installer supports project Codex TOML alongside its existing project JSON
+  route. It tracks the selected registration and reports conflicts before changing it.
+- Include the portable knowledge store locking and projected reads shipped on main since v0.6.0
+  ([#10](https://github.com/Monolith-INC/monolithic-code-review-toolkit/pull/10)).
+
 ## [0.6.0] - 2026-08-31
 
 ### Added
@@ -376,7 +388,8 @@ after this release:
 - Installation is host-native: payloads ship as per-host archives and load through each host's own
   mechanism.
 
-[Unreleased]: https://github.com/Monolith-INC/monolithic-code-review-toolkit/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/Monolith-INC/monolithic-code-review-toolkit/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/Monolith-INC/monolithic-code-review-toolkit/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/Monolith-INC/monolithic-code-review-toolkit/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Monolith-INC/monolithic-code-review-toolkit/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/Monolith-INC/monolithic-code-review-toolkit/compare/v0.4.1...v0.4.2

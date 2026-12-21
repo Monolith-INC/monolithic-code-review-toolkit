@@ -211,7 +211,7 @@ def check_marketplace(root: Path) -> None:
         fail(f"{MARKETPLACE_PATH}: plugin category is required")
 
 
-def check_cursor_marketplace(root: Path) -> None:
+def check_cursor_marketplace(root: Path, version: str | None) -> None:
     marketplace = read_json(root / CURSOR_MARKETPLACE_PATH)
     if marketplace is None:
         return
@@ -228,6 +228,9 @@ def check_cursor_marketplace(root: Path) -> None:
     if entry is None:
         fail(f"{CURSOR_MARKETPLACE_PATH}: missing monolithic-code-review-toolkit entry")
         return
+
+    if version and entry.get("version") != version:
+        fail(f"{CURSOR_MARKETPLACE_PATH}: plugin version {entry.get('version')!r} != VERSION {version!r}")
 
     source = entry.get("source")
     if not isinstance(source, str) or not source.strip():
@@ -272,7 +275,7 @@ def main() -> int:
 
     version = check_versions(root)
     check_marketplace(root)
-    check_cursor_marketplace(root)
+    check_cursor_marketplace(root, version)
     count = check_skills(root)
     check_unshippable(root)
 

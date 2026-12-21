@@ -116,7 +116,7 @@ skills directory containing `.claude-plugin/plugin.json`, with no marketplace an
 
 ```bash
 mkdir -p ~/.claude/skills/monolithic-code-review-toolkit
-tar -xzf monolithic-code-review-toolkit-0.6.0-claude.tar.gz \
+tar -xzf monolithic-code-review-toolkit-0.6.1-claude.tar.gz \
   --strip-components=1 -C ~/.claude/skills/monolithic-code-review-toolkit payload
 ```
 
@@ -153,7 +153,7 @@ repository-backed install, even when the checkout matches a tagged release.
 Alternatively, install from the compiled release payload:
 
 ```bash
-tar -xzf monolithic-code-review-toolkit-0.6.0-codex.tar.gz
+tar -xzf monolithic-code-review-toolkit-0.6.1-codex.tar.gz
 ```
 
 The extracted `payload/` contains `.codex-plugin/plugin.json` and `skills/`. Codex also reads the
@@ -218,6 +218,8 @@ three write tools, with ranking, backlinks, bounded output, and version-checked 
 ```bash
 python3.12 -m pip install -e adapters/knowledge
 python3.12 adapters/knowledge/install_knowledge_adapter.py --project /path/to/repository
+# Codex project configuration
+python3.12 adapters/knowledge/install_knowledge_adapter.py --project /path/to/repository --host codex
 ```
 
 The store works without it. Its layout is deterministic, so `catalog.tsv` plus `grep` reaches the
@@ -225,6 +227,10 @@ same facts on any host — lexical addressing first is the design, not a fallbac
 only component with third-party Python dependencies; everything else runs from a checkout with
 nothing installed. That is why the curl installer stages it but never installs its dependencies:
 `review-setup` asks before running `pip`, because the environment it lands in is your choice.
+The selected host can check, repair, or remove the registration with `--verify`,
+`--repair`, or `--uninstall`. Keep the archive's directory structure when
+extracting it so the installer can load the shared helpers.
+
 Tagged releases ship `monolithic-code-review-toolkit-<version>-knowledge-adapter.tar.gz`. See
 [the adapter guide](adapters/knowledge/README.md).
 
