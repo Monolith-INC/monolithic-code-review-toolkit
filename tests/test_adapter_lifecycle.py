@@ -348,7 +348,8 @@ class AdapterLifecycleTest(unittest.TestCase):
         self.codex.mkdir()
         config = self.codex / "config.toml"
         receipt = self.codex / knowledge.RECORD_NAME
-        entry = knowledge.server_entry(ROOT / "adapters/knowledge", self.project / knowledge.DEFAULT_KNOWLEDGE_ROOT)
+        store = (self.project / knowledge.DEFAULT_KNOWLEDGE_ROOT).resolve()
+        entry = knowledge.server_entry(ROOT / "adapters/knowledge", store)
         table = knowledge._toml_server(entry)
         label = "mcp_servers.mcrt-knowledge"
         fields = table.splitlines()[1:]
