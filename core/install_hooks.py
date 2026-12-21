@@ -109,8 +109,13 @@ def _edit_group(group: dict, index: int, updated: dict | None, event: str) -> li
     return [{**group, "hooks": remaining}] if remaining or group.keys() - {"matcher", "hooks"} else []
 
 
+def _matcher_group(entry: dict) -> dict:
+    return {"matcher": entry["matcher"], "hooks": [entry["handler"]]}
+
+
 def _plan_event(
     data: dict, event: str, script: str, previous: dict, desired: dict, operation: str, layout: dict, neighbors: dict,
+    *, split_matcher: bool = False,
 ) -> EventEdit:
     location = _location(data, event, script)
     current = location[2] if location else None
@@ -122,28 +127,32 @@ def _plan_event(
         return EventEdit(data)
     groups = _groups(data, event)
     if location is None:
-        appended = groups + [{"matcher": updated["matcher"], "hooks": [updated["handler"]]}]
+        appended = groups + [_matcher_group(updated)]
         return EventEdit(_with_groups(data, event, appended, layout), updated=updated)
 
     group_index, handler_index, _ = location
     group = groups[group_index]
-    replacement = _edit_group(group, handler_index, updated, event)
+    split = (split_matcher and updated is not None
+             and group.get("matcher") != updated["matcher"] and len(group["hooks"]) > 1)
+    replacement = _edit_group(group, handler_index, None if split else updated, event)
     following = groups[group_index + 1:]
-    shifted = updated is None and (
+    shifted = (updated is None or split) and (
         handler_index + 1 < len(group["hooks"])
         or (not replacement and any(_handlers(sibling, event) for sibling in following))
     )
-    changed = groups[:group_index] + replacement + following
+    changed = groups[:group_index] + replacement + following + ([_matcher_group(updated)] if split else [])
     return EventEdit(_with_groups(data, event, changed, layout), location, updated, shifted)
 
 
 def json_hook_edit(
     contents: str, data: dict, events: tuple[str, ...], script: str, previous: dict, desired: dict,
-    operation: str, layout: dict, *, neighbors: dict | None = None,
+    operation: str, layout: dict, *, neighbors: dict | None = None, split_matcher: bool = False,
 ) -> HookEdit:
     def plan(state: tuple[dict, tuple[str, ...]], event: str) -> tuple[dict, tuple[str, ...]]:
         current, shifted = state
-        edit = _plan_event(current, event, script, previous, desired, operation, layout, neighbors or {})
+        edit = _plan_event(
+            current, event, script, previous, desired, operation, layout, neighbors or {}, split_matcher=split_matcher,
+        )
         return edit.data, (*shifted, event) if edit.shifted else shifted
 
     after, shifted = reduce(plan, events, (data, ()))
@@ -221,8 +230,13 @@ def inline_hook_edit(
         current, shifted = state
         data = parse(current)
         edit = _plan_event(data, event, script, previous, desired, operation, layout, neighbors or {})
-        candidate = _edit_inline(current, data, event, edit)
-        return semantic_result(candidate, edit.data, f"hooks.{event}"), (*shifted, event) if edit.shifted else shifted
+        label = f"hooks.{event}"
+        candidate = semantic_result(_edit_inline(current, data, event, edit), edit.data, label)
+        if operation in ("install", "repair"):
+            # An exact existing handler still needs a layout we can uninstall.
+            removal = _plan_event(edit.data, event, script, desired, {}, "uninstall", layout, {})
+            semantic_result(_edit_inline(candidate, edit.data, event, removal), removal.data, label)
+        return candidate, (*shifted, event) if edit.shifted else shifted
 
     after, shifted = reduce(plan, events, (contents, ()))
     return HookEdit("none" if after == contents else operation, contents, after, hook_neighbors(parse(after), events, script), shifted)

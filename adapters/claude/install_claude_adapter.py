@@ -72,7 +72,7 @@ def _desired(adapter_root: Path, matcher: str) -> dict:
 def plan_config_edit(contents: str, adapter_root: Path, matcher: str):
     data = read_object(contents, "settings.json")
     return json_hook_edit(contents, data, HOOK_EVENTS, SCRIPT, {}, _desired(adapter_root, matcher),
-                          "install", hook_layout(data))
+                          "install", hook_layout(data), split_matcher=True)
 
 
 def _config_record(record: dict, data: dict, exists: bool) -> dict:
@@ -145,7 +145,7 @@ def run(args: argparse.Namespace, operation: str) -> int:
         if operation == "verify" and set(desired) != set(HOOK_EVENTS):
             raise ValueError("install record lacks one or more required hook events; run install")
         edit = json_hook_edit(contents, data, HOOK_EVENTS, SCRIPT, config["entries"], desired,
-                              operation, config["layout"], neighbors=config.get("neighbors"))
+                              operation, config["layout"], neighbors=config.get("neighbors"), split_matcher=True)
 
         sources = _load_sources(adapter, options["scm_tool"], options["scm_read_tool"])
         legacy_tools = record.get("legacy_tools", bool(record and "options" not in record)) and not (

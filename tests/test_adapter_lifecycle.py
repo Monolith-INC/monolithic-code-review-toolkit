@@ -14,11 +14,16 @@ from pathlib import Path
 from threading import Event
 from unittest.mock import patch
 
+from adapters.codex.install_codex_adapter import HOOK_MATCHER, hook_command
 from adapters.knowledge import install_knowledge_adapter as knowledge
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TRUST = '[hooks.state."example:pre_tool_use:0:0"]\ntrusted_hash = "recorded-in-codex"\nenabled = false\n'
+TRUST = (
+    '[hooks.state."/tmp/hooks.json:pre_tool_use:0:0"]\n'
+    'trusted_hash = "sha256:' + "a" * 64 + '"\nenabled = false\n'
+)
+HOOKS_DESCRIPTION = "Project hook settings"
 
 
 class AdapterLifecycleTest(unittest.TestCase):
@@ -45,7 +50,7 @@ class AdapterLifecycleTest(unittest.TestCase):
         hooks = self.codex / "hooks.json"
         trust = '[projects."/my project"]\ntrust_level = "untrusted"\n' + TRUST
         config.write_text(trust)
-        hooks.write_text('{"hooks": {}, "custom": 42}')
+        hooks.write_text(json.dumps({"hooks": {}, "description": HOOKS_DESCRIPTION}))
         self.cli("codex")
         self.cli("codex", "--verify")
         data = json.loads(hooks.read_text())
@@ -63,7 +68,8 @@ class AdapterLifecycleTest(unittest.TestCase):
         self.assertIn("Re-review", self.cli("codex", "--uninstall").stderr)
         self.assertEqual(config.read_text(), trust + "# user comment\n")
         self.assertEqual(json.loads(hooks.read_text()), {
-            "hooks": {"PreToolUse": [{"matcher": group["matcher"], "hooks": [sibling]}]}, "custom": 42,
+            "hooks": {"PreToolUse": [{"matcher": group["matcher"], "hooks": [sibling]}]},
+            "description": HOOKS_DESCRIPTION,
         })
 
     def test_codex_inline_adoption_repair_and_conflict(self):
@@ -95,6 +101,32 @@ class AdapterLifecycleTest(unittest.TestCase):
         config.write_text(exact + '[features]\nother = true\n')
         self.cli("codex", "--uninstall")
         self.assertEqual(config.read_text(), original + neighbor + '[features]\nother = true\n')
+
+    def test_codex_refuses_inline_adoption_when_the_handler_cannot_be_removed(self):
+        self.codex.mkdir()
+        config = self.codex / "config.toml"
+        group = f"[[hooks.PreToolUse]]\nmatcher = {json.dumps(HOOK_MATCHER)}\n"
+        command = json.dumps(hook_command(ROOT / "adapters/codex"))
+        sibling = '{ type = "command", command = "echo sibling" }'
+        source = (
+            TRUST + group
+            + f'hooks = [{{ type = "command", command = {command}, timeout = 5 }}, {sibling}]\n'
+        )
+        config.write_text(source)
+        for flags in (("--dry-run",), ()):
+            result = self.cli("codex", *flags, code=2)
+            self.assertIn("cannot safely edit PreToolUse in this TOML hook layout", result.stderr)
+            self.assertEqual(config.read_text(), source)
+            self.assertEqual(list(self.codex.iterdir()), [config])
+
+        remaining = TRUST + group + '[[hooks.PreToolUse.hooks]]\ntype = "command"\ncommand = "echo sibling"\n'
+        config.write_text(
+            remaining + f'[[hooks.PreToolUse.hooks]]\ntype = "command"\ncommand = {command}\ntimeout = 5\n',
+        )
+        self.cli("codex")
+        self.cli("codex", "--verify")
+        self.cli("codex", "--uninstall")
+        self.assertEqual(config.read_text(), remaining)
 
     def test_codex_migrates_legacy_inline_when_json_is_present(self):
         self.cli("codex")
@@ -248,6 +280,29 @@ class AdapterLifecycleTest(unittest.TestCase):
         self.assertEqual(json.loads(config.read_text()), {
             "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [sibling]}]},
             "disableAllHooks": True, "permissions": {"defaultMode": "plan"},
+        })
+
+    def test_claude_reinstall_moves_only_the_managed_handler_to_a_new_matcher(self):
+        self.cli("claude", "--matcher", "Bash")
+        config = self.claude / "settings.json"
+        settings = json.loads(config.read_text())
+        sibling = {"type": "command", "command": "echo neighboring"}
+        managed, = settings["hooks"]["PreToolUse"][0]["hooks"]
+        config.write_text(json.dumps({
+            **settings, "hooks": {
+                **settings["hooks"], "PreToolUse": [{"matcher": "Bash", "hooks": [managed, sibling]}],
+            },
+        }))
+        self.cli("claude", "--matcher", "Edit")
+        updated = json.loads(config.read_text())
+        self.assertEqual(updated["hooks"]["PreToolUse"], [
+            {"matcher": "Bash", "hooks": [sibling]},
+            {"matcher": "Edit", "hooks": [managed]},
+        ])
+        self.cli("claude", "--verify")
+        self.cli("claude", "--uninstall")
+        self.assertEqual(json.loads(config.read_text()), {
+            "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [sibling]}]},
         })
 
     def test_claude_modified_and_duplicate_hooks_block_changes(self):

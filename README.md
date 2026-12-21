@@ -182,6 +182,9 @@ The installer uses an existing `hooks.json` for the scope. Codex's
 keeps the existing handler positions. If an uninstall shifts another handler,
 the installer asks you to re-review the remaining hooks with `/hooks`.
 Codex manages project and hook trust.
+Before installing or repairing inline hooks in `config.toml`, the installer
+checks that it can later remove them while preserving other handlers. Use
+separate `[[hooks.<event>.hooks]]` tables for handlers in a shared matcher group.
 If a recorded hook is missing and an unfamiliar handler appears in the same
 event, the review adapter asks you to resolve the ambiguity before reinstall,
 repair, or uninstall.
