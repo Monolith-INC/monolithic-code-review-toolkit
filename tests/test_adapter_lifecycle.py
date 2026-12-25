@@ -37,8 +37,9 @@ class AdapterLifecycleTest(unittest.TestCase):
     def cli(self, adapter, *flags, code=0):
         script = ROOT / "adapters" / adapter / f"install_{adapter}_adapter.py"
         scope = [] if adapter == "knowledge" else ["--scope", "project"]
+        choice = ["--quota-used-threshold", "95"] if adapter == "codex" and not set(flags) & {"--verify", "--repair", "--uninstall"} else []
         result = subprocess.run(
-            [sys.executable, str(script), *scope, "--project", str(self.project), *flags],
+            [sys.executable, str(script), *scope, "--project", str(self.project), *flags, *choice],
             capture_output=True, text=True,
         )
         self.assertEqual(result.returncode, code, result.stderr)

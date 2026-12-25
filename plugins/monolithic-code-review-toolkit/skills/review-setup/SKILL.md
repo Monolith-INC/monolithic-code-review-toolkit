@@ -135,6 +135,12 @@ A store is not required for the other skills to function. If the user declines, 
 
 ### 4. Write the configuration
 
+For Codex review setup, ask the project owner what percentage of their seven-day
+quota used should pause review (0–100). Preserve a previously configured valid
+`quota_used_threshold`; do not select or change the threshold on their behalf.
+The native Codex installer also accepts `--scope project --project <root> --quota-used-threshold <percent>`
+for an explicit install choice. Claude does not use this quota guard.
+
 Write `.monolithic-code-review/sources.json` in the repository root:
 
 ```json
@@ -200,6 +206,8 @@ Write `.monolithic-code-review/sources.json` in the repository root:
 ```
 
 Field notes:
+
+- `quota_used_threshold` — the project owner’s explicit, finite numeric percentage (0–100) for Codex review. Keep the existing choice on setup/repair.
 
 - `scm.provider` — the provider detected for this repository, such as `github` or `azure-devops`.
 - `scm.capabilities` — typed, validated provider bindings for this repository. The core contract

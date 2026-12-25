@@ -955,6 +955,11 @@
   "$id": "https://monolith.inc/mcrt/review-harness/sources-v2.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "quota_used_threshold": {
+      "maximum": 100,
+      "minimum": 0,
+      "type": "number"
+    },
     "scm": {
       "$ref": "#/$defs/scm"
     },

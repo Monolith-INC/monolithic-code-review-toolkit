@@ -80,7 +80,8 @@ class ReleaseArchiveTest(unittest.TestCase):
                 args = [str(installer), *scope, "--project", str(project)]
                 env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
                 for operation in ([], ["--verify"], ["--repair"], ["--uninstall"]):
-                    result = subprocess.run([sys.executable, *args, *operation], cwd=project, env=env,
+                    selection = ["--quota-used-threshold", "95"] if host == "codex" and not operation else []
+                    result = subprocess.run([sys.executable, *args, *operation, *selection], cwd=project, env=env,
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
 

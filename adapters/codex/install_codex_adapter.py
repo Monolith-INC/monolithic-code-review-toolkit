@@ -20,6 +20,7 @@ from core.install_config import (
 from core.install_hooks import hook_entry, hook_layout, hook_neighbors, inline_hook_edit, json_hook_edit, snapshot
 from core.install_review import plan_files, recorded_files
 from core.install_toml import depth_value, parse, replace_depth
+from adapters.codex.quota_policy import plan_quota, quota_status
 
 AGENT_FILENAMES = (
     "mcrt_review_orchestrator.toml",
@@ -196,6 +197,12 @@ def _load_sources(adapter_root: Path) -> dict[str, bytes]:
 def run(args: argparse.Namespace, operation: str) -> int:
     try:
         base, toml_path, json_path, record_path = _paths(args)
+        if args.scope == "project" and operation != "uninstall":
+            quota_edit = (plan_quota(base.parent, args.quota_used_threshold,
+                                     interactive=sys.stdin.isatty() and not args.dry_run,
+                                     install=operation == "install"),)
+        else:
+            quota_edit = ()
         raw_receipt = read_file(record_path)
         record = load_receipt(raw_receipt, record_path)
         if not record and operation in ("verify", "repair", "uninstall"):
@@ -226,7 +233,8 @@ def run(args: argparse.Namespace, operation: str) -> int:
             print(json_text({"action": operation, "agents_dir": str(base / "agents"),
                              "config_action": "update" if config_changed else "none",
                              "hooks_config": str(registration), "representation": installed["representation"],
-                             "hook_re_review_events": shifted_events}), end="")
+                             "hook_re_review_events": shifted_events,
+                             "quota_used_threshold": (read_object(read_text(quota_edit[0].after), "quota choice").get("quota_used_threshold") if quota_edit else None)}), end="")
             return 0
         if operation != "verify":
             keep_toml = operation != "uninstall" or config["toml_existed"] or bool(after_toml.strip())
@@ -236,7 +244,7 @@ def run(args: argparse.Namespace, operation: str) -> int:
             json_edit = config_file(json_path, raw_json, after_json, keep=keep_json) if (
                 after_json != json_contents
             ) else FileEdit(json_path, raw_json, raw_json)
-            apply((*files, config_file(toml_path, raw_toml, after_toml, keep=keep_toml),
+            apply((*files, *quota_edit, config_file(toml_path, raw_toml, after_toml, keep=keep_toml),
                    json_edit, receipt_edit(record_path, raw_receipt, receipt, operation)))
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"Blocked: {error}", file=sys.stderr)
@@ -255,6 +263,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--scope", choices=("user", "project"), default="user")
     parser.add_argument("--project", help="Project root for --scope project (defaults to cwd)")
     parser.add_argument("--codex-home", help=argparse.SUPPRESS)
+    parser.add_argument("--quota-used-threshold", type=float, help="Project seven-day quota used percentage at which reviews pause (0–100)")
+    parser.add_argument("--quota-status", action="store_true", help="Read the project quota choice without changing files")
     operation_flags(parser)
     return parser.parse_args()
 
@@ -263,6 +273,22 @@ def main() -> None:
     args = parse_args()
     if args.scope == "user" and args.project:
         print("--project is only valid with --scope project", file=sys.stderr)
+        raise SystemExit(2)
+    if (args.quota_status or args.quota_used_threshold is not None) and args.scope != "project":
+        print("Quota choice has project scope; use --scope project", file=sys.stderr)
+        raise SystemExit(2)
+    if args.quota_status:
+        if args.operation != "install" or args.quota_used_threshold is not None:
+            print("--quota-status is read-only and cannot be combined with an operation", file=sys.stderr)
+            raise SystemExit(2)
+        try:
+            print(json_text(quota_status(_paths(args)[0].parent)), end="")
+        except (OSError, ValueError, TypeError) as error:
+            print(f"Blocked: {error}", file=sys.stderr)
+            raise SystemExit(2)
+        return
+    if args.quota_used_threshold is not None and args.operation != "install":
+        print("--quota-used-threshold is only supported with project install", file=sys.stderr)
         raise SystemExit(2)
     raise SystemExit(run(args, args.operation))
 

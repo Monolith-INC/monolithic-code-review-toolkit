@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.2]
+
+### Fixed
+
+- Codex review setup owns a required project quota threshold. Explicit choices persist across upgrade and repair; the guard evaluates the same setting instead of a hardcoded percentage. Missing or invalid choices block review without replacing existing project bindings.
+
 ## [0.6.1]
 
 ### Fixed

@@ -82,6 +82,7 @@ def sources_schema() -> dict:
         "required": ["version", "scm", "tracker"],
         "properties": {
             "version": {"const": SOURCES_SCHEMA_VERSION},
+            "quota_used_threshold": {"type": "number", "minimum": 0, "maximum": 100},
             "scm": {"$ref": "#/$defs/scm"},
             "tracker": {"$ref": "#/$defs/tracker"},
         },
