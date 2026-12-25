@@ -76,17 +76,40 @@ class ReviewGuardTest(unittest.TestCase):
             GUARDS.validate_input(review_input(self.workspace, decision="post"))
 
     def test_quota_stops_at_exactly_fifty_percent(self):
-        self.assertEqual(GUARDS.evaluate_quota({"kind": "remaining", "percent": 50})["reason"], "PAUSED_7D_QUOTA_50")
-        self.assertEqual(GUARDS.evaluate_quota({"kind": "used", "percent": 50})["reason"], "PAUSED_7D_QUOTA_50")
+        self.assertEqual(GUARDS.evaluate_quota({"kind": "remaining", "percent": 50}, 50)["reason"], "PAUSED_7D_QUOTA_THRESHOLD")
+        self.assertEqual(GUARDS.evaluate_quota({"kind": "used", "percent": 50}, 50)["reason"], "PAUSED_7D_QUOTA_THRESHOLD")
+
+    def test_fractional_threshold_has_equivalent_used_and_remaining_boundary(self):
+        self.assertEqual(GUARDS.evaluate_quota({"kind":"remaining","percent":99.9},0.1)["state"],"paused")
+        self.assertEqual(GUARDS.evaluate_quota({"kind":"used","percent":0.1},0.1)["state"],"paused")
+        self.assertEqual(GUARDS.evaluate_quota({"kind":"remaining","percent":99.91},0.1)["state"],"available")
+
+    def test_explicit_project_choice_is_used_by_both_guard_paths(self):
+        config = self.workspace / ".monolithic-code-review" / "sources.json"
+        config.parent.mkdir()
+        config.write_text(json.dumps({"quota_used_threshold": 95}))
+        for kind, available, paused in (("used", 94.99, 95), ("remaining", 5.01, 5)):
+            def evaluate(percent):
+                return GUARDS.configured_quota({"workspace": str(self.workspace), "quota_signal": {"kind": kind, "percent": percent}})
+            self.assertEqual(evaluate(available)["state"], "available")
+            self.assertEqual(evaluate(paused)["reason"], "PAUSED_7D_QUOTA_THRESHOLD")
+            self.assertEqual(evaluate(True)["reason"], "PAUSED_7D_QUOTA_SIGNAL_AMBIGUOUS")
+        for value in (None, True, "95", -1, 101, float("nan"), float("inf")):
+            config.write_text(json.dumps({"quota_used_threshold": value}))
+            with self.assertRaises(GUARDS.GuardError):
+                GUARDS.configured_quota({"workspace": str(self.workspace), "quota_signal": "unavailable"})
+        config.write_text("{}")
+        with self.assertRaises(GUARDS.GuardError):
+            GUARDS.configured_quota({"workspace": str(self.workspace), "quota_signal": "unavailable"})
 
     def test_ambiguous_quota_signal_pauses(self):
-        self.assertEqual(GUARDS.evaluate_quota({"percent": 55})["reason"], "PAUSED_7D_QUOTA_SIGNAL_AMBIGUOUS")
+        self.assertEqual(GUARDS.evaluate_quota({"percent": 55}, 50)["reason"], "PAUSED_7D_QUOTA_SIGNAL_AMBIGUOUS")
 
     def test_checkpoint_requires_one_active_run_and_reconciles_approval(self):
         payload = GUARDS.validate_input(review_input(self.workspace))
-        checkpoint = GUARDS.create_checkpoint(self.workspace, payload, GUARDS.evaluate_quota("unavailable"))
+        checkpoint = GUARDS.create_checkpoint(self.workspace, payload, GUARDS.evaluate_quota("unavailable", 50))
         with self.assertRaisesRegex(GUARDS.GuardError, "active"):
-            GUARDS.create_checkpoint(self.workspace, payload, GUARDS.evaluate_quota("unavailable"))
+            GUARDS.create_checkpoint(self.workspace, payload, GUARDS.evaluate_quota("unavailable", 50))
         GUARDS.append_worker_result(checkpoint, phase_result())
         GUARDS.append_adversarial_result(checkpoint, adversarial_result())
         completed = GUARDS.complete_checkpoint(checkpoint, ["finding-1"])
@@ -99,7 +122,7 @@ class ReviewGuardTest(unittest.TestCase):
             self.workspace, review_type="story-postflight", pull_request_id="42",
         ))
         checkpoint = GUARDS.create_checkpoint(
-            self.workspace, payload, GUARDS.evaluate_quota("unavailable"),
+            self.workspace, payload, GUARDS.evaluate_quota("unavailable", 50),
         )
         GUARDS.append_worker_result(checkpoint, phase_result(selected_skill="review-story-postflight"))
         GUARDS.append_adversarial_result(checkpoint, adversarial_result())
@@ -122,7 +145,7 @@ class ReviewGuardTest(unittest.TestCase):
 
     def test_rejected_adversarial_finding_cannot_be_approved(self):
         payload = GUARDS.validate_input(review_input(self.workspace))
-        checkpoint = GUARDS.create_checkpoint(self.workspace, payload, GUARDS.evaluate_quota("unavailable"))
+        checkpoint = GUARDS.create_checkpoint(self.workspace, payload, GUARDS.evaluate_quota("unavailable", 50))
         GUARDS.append_worker_result(checkpoint, phase_result())
         GUARDS.append_adversarial_result(checkpoint, adversarial_result(decisions=[{"id": "finding-1", "disposition": "rejected"}]))
         with self.assertRaisesRegex(GUARDS.GuardError, "not accepted"):
@@ -142,7 +165,7 @@ class PostingEligibilityTest(unittest.TestCase):
         write_v2_sources(self.workspace)
 
     def quota(self):
-        return GUARDS.evaluate_quota("unavailable")
+        return GUARDS.evaluate_quota("unavailable", 50)
 
     def run_to_approval(self, review_type: str, **overrides):
         payload = GUARDS.validate_input(review_input(self.workspace, review_type=review_type, **overrides))

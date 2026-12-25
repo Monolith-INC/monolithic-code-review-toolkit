@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import shlex
 from copy import deepcopy
@@ -125,6 +126,17 @@ def validate_binding(capability: str, value: Any) -> dict[str, Any]:
     raise ContractError(f"{capability}.kind must be mcp_tool, command, or path")
 
 
+def quota_percent(value: Any) -> bool:
+    """A finite numeric percentage, never a Boolean."""
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and 0 <= value <= 100 and math.isfinite(value)
+
+
+def validate_quota_used_threshold(value: Any) -> float:
+    if not quota_percent(value):
+        raise ContractError("quota_used_threshold must be a finite number from 0 to 100")
+    return float(value)
+
+
 def validate_sources(value: Any) -> dict[str, Any]:
     """Validate the v2, repository-local binding document used by every host."""
     if not isinstance(value, dict) or value.get("version") != SOURCES_SCHEMA_VERSION:
@@ -133,6 +145,8 @@ def validate_sources(value: Any) -> dict[str, Any]:
     tracker = value.get("tracker")
     if not isinstance(scm, dict) or not isinstance(tracker, dict):
         raise ContractError("sources.json requires scm and tracker objects")
+    if "quota_used_threshold" in value:
+        validate_quota_used_threshold(value["quota_used_threshold"])
     result = deepcopy(value)
     for area in ("scm", "tracker"):
         section = result[area]

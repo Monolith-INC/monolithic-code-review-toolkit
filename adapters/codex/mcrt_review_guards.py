@@ -12,6 +12,7 @@ import argparse
 import json
 import sys
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -26,8 +27,11 @@ from core.review_harness.contracts import (
     ContractError,
     binding_digest,
     validate_sources,
+    quota_percent,
+    validate_quota_used_threshold,
 )
 from core.review_harness.gate import ACTIVE_STATUSES
+from adapters.codex.quota_policy import quota_threshold
 
 PHASE_RESULT_REQUIRED = {
     "status", "model", "reasoning", "selected_skill", "findings",
@@ -95,17 +99,27 @@ def validate_input(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def evaluate_quota(signal: Any) -> dict[str, str]:
+def evaluate_quota(signal: Any, threshold: float) -> dict[str, str]:
+    selected = Decimal(str(validate_quota_used_threshold(threshold)))
     if signal is None or signal == "unavailable":
         return {"state": "unavailable", "reason": "no authoritative seven-day quota signal"}
     if not isinstance(signal, dict) or set(signal) != {"kind", "percent"}:
         return {"state": "paused", "reason": "PAUSED_7D_QUOTA_SIGNAL_AMBIGUOUS"}
     kind, percent = signal["kind"], signal["percent"]
-    if kind not in {"remaining", "used"} or not isinstance(percent, (int, float)) or not 0 <= percent <= 100:
+    if kind not in {"remaining", "used"} or not quota_percent(percent):
         return {"state": "paused", "reason": "PAUSED_7D_QUOTA_SIGNAL_AMBIGUOUS"}
-    if (kind == "remaining" and percent <= 50) or (kind == "used" and percent >= 50):
-        return {"state": "paused", "reason": "PAUSED_7D_QUOTA_50"}
+    percent_decimal = Decimal(str(percent))
+    used = percent_decimal if kind == "used" else Decimal(100) - percent_decimal
+    if used >= selected:
+        return {"state": "paused", "reason": "PAUSED_7D_QUOTA_THRESHOLD"}
     return {"state": "available", "reason": f"authoritative {kind} signal permits work"}
+
+
+def configured_quota(payload: dict[str, Any]) -> dict[str, str]:
+    try:
+        return evaluate_quota(payload.get("quota_signal"), quota_threshold(payload.get("workspace")))
+    except (OSError, ValueError, TypeError) as error:
+        raise GuardError(str(error)) from error
 
 
 def validate_phase_result(result: dict[str, Any], expected_skill: str) -> dict[str, Any]:
@@ -305,10 +319,10 @@ def main() -> int:
         if args.command == "validate-input":
             output = validate_input(_read_json(args.input))
         elif args.command == "quota":
-            output = evaluate_quota(_read_json(args.input).get("quota_signal"))
+            output = configured_quota(_read_json(args.input))
         elif args.command == "create-checkpoint":
             payload = validate_input(_read_json(args.input))
-            quota = evaluate_quota(payload.get("quota_signal"))
+            quota = configured_quota(payload)
             output = {"checkpoint": str(create_checkpoint(Path(payload["workspace"]), payload, quota)), "quota": quota}
         elif args.command == "append-result":
             output = append_worker_result(args.checkpoint, _read_json(args.result))

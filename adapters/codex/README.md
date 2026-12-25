@@ -74,7 +74,7 @@ workflow.
 - Every worker runs sequentially and returns a compact phase result. Runtime
   checkpoints live at `.monolithic-code-review/orchestrator/` in the reviewed
   workspace, never in this adapter checkout.
-- An authoritative seven-day quota reading with remaining `<= 50`, used `>= 50`,
+- An authoritative seven-day quota reading whose used percentage reaches the project owner’s configured threshold,
   or an ambiguous representation pauses the run. A cheaper model is never a
   bypass.
 - The poster rechecks approval, evidence, SCM capability, and changed-line
@@ -94,6 +94,23 @@ payload into the product-owned deterministic gate. An MCRT-marked write must
 match a configured capability binding, the checkpoint's repository/PR/binding
 digest, and an unused approved finding id; a denial exits with code `2`.
 Unrelated manual comments remain outside this gate.
+
+## Project quota choice
+
+For a project install, select the percentage of the seven-day quota **used** at
+which reviews pause. The native owner prompts interactively if absent, or
+accepts an explicit noninteractive choice:
+
+```sh
+python3.12 adapters/codex/install_codex_adapter.py --scope project --project /path/to/repository --quota-used-threshold 95
+```
+
+The choice is recorded in `.monolithic-code-review/sources.json` as
+`quota_used_threshold` (finite number, 0–100). A valid existing choice is
+reused, including on repair and verification. Uninstall does not delete the
+choice. Missing or invalid configuration blocks the quota guard; use
+`--quota-status` for a read-only project check. User-scope installs defer this
+project-specific decision to review setup.
 
 ## Deterministic utilities
 

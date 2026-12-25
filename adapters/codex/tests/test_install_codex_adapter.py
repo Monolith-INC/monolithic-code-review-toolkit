@@ -62,9 +62,49 @@ class InstallerTest(unittest.TestCase):
     def test_project_scope_uses_project_codex_directory(self):
         project = Path(self.temp.name) / "project"
         project.mkdir()
-        result = subprocess.run([sys.executable, str(INSTALLER_PATH), "--scope", "project", "--project", str(project)], capture_output=True, text=True)
+        result = subprocess.run([sys.executable, str(INSTALLER_PATH), "--scope", "project", "--project", str(project), "--quota-used-threshold", "50"], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((project / ".codex" / "agents" / INSTALLER.AGENT_FILENAMES[0]).is_file())
+
+    def test_project_quota_choice_is_required_and_persists(self):
+        project = Path(self.temp.name) / "quota-project"
+        project.mkdir()
+        args = ("--scope", "project", "--project", str(project))
+        self.assertEqual(json.loads(self.run_installer(*args, "--quota-status").stdout), {"status": "required"})
+        self.assertEqual(self.run_installer(*args).returncode, 2)
+        self.assertFalse((project / ".codex").exists())
+        self.assertEqual(self.run_installer(*args, "--quota-used-threshold", "101").returncode, 2)
+        self.assertFalse((project / ".codex").exists())
+        plan = self.run_installer(*args, "--quota-used-threshold", "95", "--dry-run")
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        self.assertFalse((project / ".monolithic-code-review").exists())
+        applied = self.run_installer(*args, "--quota-used-threshold", "95")
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        config = project / ".monolithic-code-review" / "sources.json"
+        self.assertEqual(json.loads(config.read_text()), {"quota_used_threshold": 95})
+        baseline = config.read_bytes()
+        self.assertEqual(self.run_installer(*args).returncode, 0)
+        self.assertEqual(self.run_installer(*args, "--verify").returncode, 0)
+        self.assertEqual(json.loads(self.run_installer(*args, "--quota-status").stdout),
+                         {"status": "configured", "quota_used_threshold": 95})
+        self.assertEqual(self.run_installer(*args, "--uninstall").returncode, 0)
+        self.assertEqual(config.read_bytes(), baseline)
+
+    def test_existing_choice_is_not_overwritten_and_invalid_choice_is_not_claimed(self):
+        project = Path(self.temp.name) / "existing-quota"
+        folder = project / ".monolithic-code-review"
+        folder.mkdir(parents=True)
+        config = folder / "sources.json"
+        args = ("--scope", "project", "--project", str(project))
+        config.write_text('{"quota_used_threshold":true,"unrelated":"keep"}')
+        self.assertEqual(self.run_installer(*args).returncode, 2)
+        self.assertFalse((project / ".codex").exists())
+        config.write_text('{"quota_used_threshold":95,"unrelated":"keep"}')
+        before = config.read_bytes()
+        self.assertEqual(self.run_installer(*args).returncode, 0)
+        self.assertEqual(config.read_bytes(), before)
+        self.assertEqual(self.run_installer(*args, "--quota-used-threshold", "50").returncode, 2)
+        self.assertEqual(config.read_bytes(), before)
 
     def test_low_depth_is_replaced_surgically(self):
         edit = INSTALLER.plan_config_edit("[agents]\nmax_depth = 1 # old\n\n[features]\nhooks = true\n")
