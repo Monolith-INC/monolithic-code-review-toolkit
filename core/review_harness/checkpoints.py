@@ -8,7 +8,7 @@ import platform
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 from uuid import uuid4
 
 from .gate import ACTIVE_STATUSES, TERMINAL_STATUSES, GateDecision, evaluate_action
@@ -130,15 +130,11 @@ def find_active_checkpoint(workspace: Path) -> Path | None:
 
 
 def create(workspace: Path, identity: dict[str, str], approved_finding_ids: list[str] | None = None) -> Path:
-    directory(workspace).mkdir(parents=True, exist_ok=True)
-    if find_active_checkpoint(workspace) is not None:
-        raise CheckpointError("an active review-harness checkpoint already exists")
     required = {"workspace", "repository", "pull_request_id", "binding_digest"}
     if set(identity) != required or any(not isinstance(value, str) or not value for value in identity.values()):
         raise CheckpointError("checkpoint identity must bind workspace, repository, pull_request_id, and binding_digest")
     run_id = uuid4().hex
-    path = directory(workspace) / f"checkpoint-{run_id}.json"
-    _write(path, {
+    return create_review(workspace, run_id, {
         "schema_version": 2,
         "run_id": run_id,
         "created_at": _now(),
@@ -149,7 +145,26 @@ def create(workspace: Path, identity: dict[str, str], approved_finding_ids: list
         "pending_posts": {},
         "post_outcomes": [],
     })
-    return path
+
+
+def create_review(workspace: Path, run_id: str, initial: dict[str, Any]) -> Path:
+    """Create the orchestrator checkpoint under the shared workspace lock."""
+    folder = directory(workspace)
+    folder.mkdir(parents=True, exist_ok=True)
+    with _locked(folder / "active"):
+        if find_active_checkpoint(workspace) is not None:
+            raise CheckpointError("an active review-orchestrator checkpoint already exists")
+        path = folder / f"checkpoint-{run_id}.json"
+        _write(path, initial)
+        return path
+
+
+def transition(path: Path, transform: Callable[[dict[str, Any], str], dict[str, Any]]) -> dict[str, Any]:
+    """Apply one pure review transition under the same lock as posting effects."""
+    with _locked(path):
+        updated = transform(_read(path), _now())
+        _write(path, updated)
+        return updated
 
 
 def inspect(path: Path) -> dict[str, Any]:

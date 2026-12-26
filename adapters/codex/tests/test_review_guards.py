@@ -14,11 +14,16 @@ GUARDS = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(GUARDS)
 
 
+REVIEW_SCOPE = {"base_revision": "a" * 40, "reviewed_revision": "b" * 40, "criteria": ["FR-1"]}
+CRITERION_VERDICTS = [{"id": "FR-1", "verdict": "satisfied", "evidence": "verified test receipt"}]
+
+
 def review_input(workspace: Path, **overrides):
     return {
         "workspace": str(workspace),
         "review_type": "task",
         "decision": "hold",
+        "review_scope": REVIEW_SCOPE,
         **overrides,
     }
 
@@ -40,6 +45,8 @@ def phase_result(**overrides):
         "model": "gpt-6.1-terra",
         "reasoning": "medium",
         "selected_skill": "review-task",
+        "review_scope": REVIEW_SCOPE,
+        "criterion_verdicts": CRITERION_VERDICTS,
         "findings": [{"id": "finding-1", "verdict": "VERIFIED"}],
         "local_uncertainty": [],
         "recommended_next_action": "await approval",
@@ -53,6 +60,7 @@ def adversarial_result(**overrides):
         "model": "gpt-6.2-sol",
         "reasoning": "high",
         "decisions": [{"id": "finding-1", "disposition": "accepted"}],
+        "review_scope": REVIEW_SCOPE,
         "recommended_next_action": "await approval",
         **overrides,
     }

@@ -180,6 +180,14 @@ class SourceSubstitutionTest(unittest.TestCase):
         self.assertNotIn(INSTALL.ADAPTER_ROOT_PLACEHOLDER, skill)
         self.assertIn(str(ADAPTER), skill)
 
+    def test_orchestrator_has_native_agent_tools_and_common_workflow(self):
+        sources = INSTALL._load_sources(ADAPTER, [])
+        body = sources["agents/mcrt-review-orchestrator.md"].decode("utf-8")
+        self.assertIn("Agent, SendMessage", tools_line(body))
+        self.assertIn(str(ADAPTER), body)
+        self.assertIn("core/review_harness/workflow.md", body)
+        self.assertNotIn(INSTALL.ADAPTER_ROOT_PLACEHOLDER, body)
+
     def test_poster_tools_default_to_no_mcp_tools(self):
         poster = INSTALL._load_sources(ADAPTER, [])["agents/mcrt-review-poster.md"].decode("utf-8")
         self.assertNotIn(INSTALL.SCM_TOOLS_PLACEHOLDER, poster)

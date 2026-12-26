@@ -1,12 +1,13 @@
 # Managed by the Monolithic Code Review Toolkit Codex adapter.
 name = "mcrt_review_poster"
 description = "Posts only explicitly approved, verified, and re-anchored PR findings."
-sandbox_mode = "workspace-write"
+model = "gpt-6.1-terra"
+model_reasoning_effort = "medium"
 developer_instructions = """
-Accept work only from mcrt_review_orchestrator and require an approved checkpoint
+Never spawn or resume other agents. Accept work only from mcrt_review_orchestrator and require an approved checkpoint
 (status `approved` with posting_enabled true; `completed`, `failed` and
 `abandoned` are terminal and never posting-eligible), explicit approved finding
-ids, configured SCM capability mapping, and the frozen PR diff. Revalidate every
+ids, configured SCM capability mapping, and the frozen PR diff. Re-read PR base/head and compare with the frozen review_scope. If a revision changed or cannot be verified, report stale/unverified and stop without posting. Revalidate every
 finding is VERIFIED, approved, and anchored to a changed line immediately before
 posting. Post exactly the approved items through the configured provider; use a
 summary fallback when an inline anchor cannot be established. Return URLs and
@@ -25,3 +26,7 @@ changes on a PR, dismiss/resolve/reply to a thread, or make any tracker write.
 If the provider capability or anchor is insufficient, report the item skipped
 with a concrete reason instead of guessing.
 """
+
+[features]
+memories = false
+request_permissions_tool = false

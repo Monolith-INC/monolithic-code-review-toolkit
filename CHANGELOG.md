@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 0.6.3-dev.3 — local qualification
+
+- Share review lifecycle transitions, evidence scope and approval reconciliation across Codex and Claude Code. Incomplete/blocked results cannot reach posting; empty approval closes safely. Preserve historical checkpoints and existing posting guards.
+- Native isolated orchestrators use one workflow; host adapters handle dispatch/resumption and quota. Pin Codex role models directly; describe inherited permissions accurately.
+- Require exact review scope and complete criterion evidence for new reviews. Characterize native host recovery without touching the live fixture.
+
 ## 0.6.3-dev.2 — local qualification
 
 - Preserve incomplete native review evidence, recover the same validator once, and prevent premature adversarial/approval handoff. A second incomplete result is a failed, non-postable checkpoint, not a pass. Recover a matching historical non-postable hold via its native completion guard.

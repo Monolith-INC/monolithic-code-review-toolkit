@@ -33,6 +33,23 @@ class InstallerTest(unittest.TestCase):
     def run_installer(self, *extra):
         return subprocess.run([sys.executable, str(INSTALLER_PATH), "--codex-home", str(self.home), *extra], capture_output=True, text=True)
 
+    def test_role_models_are_native_fields_and_orchestrator_loads_shared_workflow(self):
+        sources = INSTALLER._load_sources(ADAPTER)
+        expected = {
+            "mcrt_review_orchestrator": ("gpt-6.1-terra", "medium"),
+            "mcrt_review_discovery": ("gpt-6-luna", "medium"),
+            "mcrt_review_validator": ("gpt-6.1-terra", "medium"),
+            "mcrt_review_adversarial": ("gpt-6.2-sol", "high"),
+            "mcrt_review_poster": ("gpt-6.1-terra", "medium"),
+        }
+        for name, model in expected.items():
+            definition = tomllib.loads(sources[f"agents/{name}.toml"].decode())
+            self.assertEqual((definition["model"], definition["model_reasoning_effort"]), model)
+            self.assertNotIn("sandbox_mode", definition)
+        orchestrator = sources["agents/mcrt_review_orchestrator.toml"].decode()
+        self.assertIn("core/review_harness/workflow.md", orchestrator)
+        self.assertIn("followup_task", orchestrator)
+
     def test_dry_run_writes_nothing(self):
         result = self.run_installer("--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)

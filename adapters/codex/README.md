@@ -53,7 +53,12 @@ The root session delegates a JSON-equivalent input to `mcrt_review_orchestrator`
   "pull_request_id": "123",
   "lenses": ["all"],
   "decision": "hold",
-  "quota_signal": {"kind": "remaining", "percent": 75}
+  "quota_signal": {"kind": "remaining", "percent": 75},
+  "review_scope": {
+    "base_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "reviewed_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "criteria": ["FR-1"]
+  }
 }
 ```
 
@@ -66,9 +71,18 @@ workflow.
 ## Safety and routing
 
 - The root session owns all user interaction and approval decisions.
+- The orchestrator runs the [shared workflow](../../core/review_harness/workflow.md)
+  and core lifecycle; Codex only supplies native dispatch and quota.
+- On Codex 0.179.0, `followup_task` woke the existing idle worker and
+  returned its exact receipt; `send_message` alone did not. Root uses the same
+  mechanism to resume the orchestrator with genuine user answers.
+- Agent model and reasoning settings are pinned in the actual definitions.
+  Local custom agents inherit parent permissions and MCP tools; per-agent
+  sandbox_mode is not an enforceable override. Supported restrictions narrow
+  capabilities but do not establish independent per-role containment.
 - The orchestrator sequences workers and checkpoints but never reviews source
   or writes external comments.
-- Discovery is Luna/medium and runs only for unresolved setup or bounded diff
+- The orchestrator is Terra/medium. Discovery is Luna/medium and runs only for unresolved setup or bounded diff
   inventory. Lifecycle validation is Terra/medium. One independent Sol/high
   challenge pass evaluates only verified candidates. Posting is Terra/medium.
 - Every worker runs sequentially and returns a compact phase result. Runtime
