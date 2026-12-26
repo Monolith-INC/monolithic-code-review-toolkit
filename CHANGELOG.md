@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 0.6.3-dev.2 — local qualification
+
+- Preserve incomplete native review evidence, recover the same validator once, and prevent premature adversarial/approval handoff. A second incomplete result is a failed, non-postable checkpoint, not a pass. Recover a matching historical non-postable hold via its native completion guard.
+
 ## 0.6.3-dev.1 — local qualification
 
 - Refresh Codex native review worker pins to available Luna, Terra and Sol families while preserving role, reasoning level, quota guard and read-only/posting separation.

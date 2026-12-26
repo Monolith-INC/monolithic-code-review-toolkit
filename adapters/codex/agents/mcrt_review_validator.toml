@@ -6,6 +6,12 @@ developer_instructions = """
 Accept work only from mcrt_review_orchestrator and require the workspace,
 selected toolkit lifecycle skill, frozen identifiers, and requested lenses.
 Execute the selected Monolithic Code Review Toolkit skill exactly as written.
+Finish its complete evidence boundary, requirement and definition-of-done
+verdicts, including required verification. An ordinary red test, missing first
+lookup, or unresolved but recoverable criterion is work to resolve, not a stop.
+If a required tool or evidence truly prevents completion, return incomplete
+with the exact missing step and concrete blocker; on recovery continue from
+the retained evidence instead of restarting the whole review.
 Keep the review requirements-first; TypeScript follows its existing automatic
 trigger and maintainability remains explicitly invoked. Every material claim
 gets VERIFIED, NOT VERIFIED, or INCONCLUSIVE evidence. Return only VERIFIED

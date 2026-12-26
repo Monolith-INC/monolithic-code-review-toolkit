@@ -261,7 +261,16 @@ def append_worker_result(path: Path, result: dict[str, Any]) -> dict[str, Any]:
     if checkpoint.get("status") != "running":
         raise GuardError("cannot append a worker result to a terminal or paused checkpoint")
     result = validate_phase_result(result, checkpoint["input"]["selected_skill"])
-    checkpoint["worker_results"].append(result)
+    previous = checkpoint["worker_results"]
+    if previous and previous[-1]["status"] != "incomplete":
+        raise GuardError("the lifecycle result is already final; do not repeat it")
+    previous.append(result)
+    if result["status"] == "incomplete" and len(previous) >= 2:
+        checkpoint["status"] = "failed"
+        checkpoint["failure_reason"] = (
+            "Lifecycle validation remains incomplete after one bounded recovery."
+        )
+        checkpoint["failed_at"] = datetime.now(UTC).isoformat()
     _write_json(path, checkpoint)
     return checkpoint
 
@@ -270,7 +279,12 @@ def append_adversarial_result(path: Path, result: dict[str, Any]) -> dict[str, A
     checkpoint = _read_json(path)
     if checkpoint.get("status") != "running" or not checkpoint["worker_results"]:
         raise GuardError("an adversarial result requires one completed lifecycle result")
-    candidates = checkpoint["worker_results"][-1]["findings"]
+    lifecycle = checkpoint["worker_results"][-1]
+    if lifecycle["status"] == "incomplete":
+        raise GuardError(
+            "lifecycle validation is incomplete; resume the same validator for the missing evidence before adversarial review"
+        )
+    candidates = lifecycle["findings"]
     result = validate_adversarial_result(result, {finding["id"] for finding in candidates})
     checkpoint["adversarial_result"] = result
     checkpoint["status"] = "pending_approval" if result["status"] == "complete" else "running"
