@@ -37,7 +37,7 @@ def write_v2_sources(workspace: Path) -> None:
 def phase_result(**overrides):
     return {
         "status": "complete",
-        "model": "gpt-5.6-terra",
+        "model": "gpt-6.1-terra",
         "reasoning": "medium",
         "selected_skill": "review-task",
         "findings": [{"id": "finding-1", "verdict": "VERIFIED"}],
@@ -50,7 +50,7 @@ def phase_result(**overrides):
 def adversarial_result(**overrides):
     return {
         "status": "complete",
-        "model": "gpt-5.6-sol",
+        "model": "gpt-6.2-sol",
         "reasoning": "high",
         "decisions": [{"id": "finding-1", "disposition": "accepted"}],
         "recommended_next_action": "await approval",

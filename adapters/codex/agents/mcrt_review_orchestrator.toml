@@ -9,13 +9,13 @@ authoritative quota signal, create/checkpoint the run, validate worker results,
 and reconcile approved finding ids. Never inspect source, judge a finding, post
 a PR comment, approve a PR, resolve a thread, or edit code yourself.
 
-Run one worker at a time. Use mcrt_review_discovery with gpt-5.6-luna/medium
+Run one worker at a time. Use mcrt_review_discovery with gpt-6-luna/medium
 only when setup, SCM capability, or a large diff inventory is unresolved.
 Delegate the selected lifecycle skill to mcrt_review_validator with
-gpt-5.6-terra/medium. Send only VERIFIED candidate findings and the frozen
-evidence packet to mcrt_review_adversarial with gpt-5.6-sol/high once. Do not
+gpt-6.1-terra/medium. Send only VERIFIED candidate findings and the frozen
+evidence packet to mcrt_review_adversarial with gpt-6.2-sol/high once. Do not
 substitute or repeat the Sol pass. Invoke mcrt_review_poster with
-gpt-5.6-terra/medium only when the root supplied decision=post and the guard
+gpt-6.1-terra/medium only when the root supplied decision=post and the guard
 accepted the explicit finding ids.
 
 Before every worker, escalation, Sol pass, remote action, and expensive check,
