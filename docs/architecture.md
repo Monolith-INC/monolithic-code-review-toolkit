@@ -260,19 +260,22 @@ sequentially, uses explicit quota pauses, and leaves all PR posting behind a
 root-session approval gate. Its installer uses Python 3.12+, modifies only
 managed agent files, and applies a surgical `agents.max_depth` configuration edit.
 
-The optional Claude review-orchestrator companion lives under `adapters/claude/`
-and runs the same four workers, with two host-driven differences. Its
-orchestrator is a **skill in the main session**, not an agent, because a skill
-can call `AskUserQuestion` — so a worker that returns `needs_input` has its
-question routed to the user and the answer sent back with `SendMessage`, which
-resumes that worker from its transcript instead of stopping the run. And its
-approval gate is a `PreToolUse` hook rather than a prompt rule: the poster marks
-each comment `[mcrt:<finding-id>]`, and the hook refuses any pull-request write
-whose ids are not in a completed checkpoint's `approved_finding_ids`, covering
-both MCP tool calls and provider CLI commands. Claude Code caps subagent nesting
-at five levels natively, so no depth configuration is needed; the Codex
-seven-day quota gate is omitted because Claude Code exposes no authoritative
-equivalent signal.
+The optional Claude review-orchestrator companion lives under `adapters/claude/`.
+Both companions use a named isolated orchestrator, the same four specialist
+workers, and one authoritative review lifecycle in
+`core/review_harness/lifecycle.py` with the shared `workflow.md`. Host-specific
+definitions pin models and translate native dispatch/resume, question routing,
+and quota availability. A genuine user decision belongs to root, not the
+orchestrator. An incomplete validator cannot enter adversarial review.
+Completion and posting use the existing shared checkpoint/effect guards.
+
+Claude Code 2.1.345 and Codex 0.179.0 demonstrated nested dispatch and
+same-worker recovery in bounded canaries. Claude may route resumed-worker
+completion through root; Codex requires followup_task rather than send_message
+for an idle worker. Neither custom-agent definition alone establishes a
+separate filesystem sandbox. The host-specific posting hooks and the owner
+core preserve the authorized effects boundary; no equivalent seven-day quota
+signal is asserted for Claude.
 
 ## Why the design is shaped this way
 

@@ -6,39 +6,26 @@ Monolithic Code Review Toolkit skills. Like the Codex adapter, it lives outside
 only `SKILL.md` files and cannot carry custom agents, hooks, or deterministic
 helpers. It requires Python 3.12+ for its installer, guard, and hook.
 
-## What differs from the Codex adapter
+## Shared orchestration and native host binding
 
-**The orchestrator is a skill in the main session, not an agent.**
+The main-session `mcrt-review` entry delegates to the isolated
+`mcrt-review-orchestrator` agent. The same [review workflow](../../core/review_harness/workflow.md)
+and Python lifecycle guard serve both hosts. A genuine user question is recorded
+by the core guard, routed to root, and answered through the same orchestrator
+and worker; root never reimplements the review. Claude's SendMessage may resume
+a completed worker asynchronously: a successful send is not completion. The
+root can relay the exact correlated worker notification to the existing
+orchestrator when necessary. Do not silently replace agents, repeat reviews,
+or advance without the actual receipt.
 
-On Codex the orchestrator is `mcrt_review_orchestrator`, an agent. It cannot
-talk to the user, so a run that needs a human decision has to persist a
-checkpoint and stop.
+Claude Code 2.1.345 was observed to support named nested dispatch, same-worker
+resumption and root relay to the same orchestrator. Host capabilities and tool
+effects must still be verified in the installed project. No separate
+`max_depth` configuration is needed for the proven path.
 
-Claude Code subagents have no user channel either, but a skill running in the
-main session does. So the orchestrator is `mcrt-review`, a skill, and the
-worker-to-user round trip closes inside a single run:
-
-1. A worker returns `status: "needs_input"` with a `questions` array.
-2. `request-input` records the questions and moves the run to `pending_input`.
-3. The skill asks the user with `AskUserQuestion`, in the session where the
-   human actually is.
-4. `resolve-input` records the answers and returns the run to `running`.
-5. The skill sends the answers back with `SendMessage`, addressed to the worker
-   **by agent name** — which resumes it from its transcript with full context.
-   A fresh `Agent` call would start it cold and discard its work.
-
-The checkpoint still exists and still survives a crash, but it is no longer the
-only way to cross a decision point.
-
-**The approval gate is enforced, not requested.** See *The poster guard* below.
-
-**No `max_depth` configuration.** Claude Code caps subagent nesting at five
-levels and the limit is not configurable, so the adapter needs no equivalent of
-the Codex `agents.max_depth` edit.
-
-**The Codex seven-day quota gate is omitted.** Claude Code exposes no
-authoritative equivalent signal, and a guard that cannot read its input is worse
-than no guard. `evaluate_quota` and its pause states are absent by design.
+The Codex seven-day quota gate is omitted on Claude because Claude exposes
+no equivalent authoritative signal. The posting gate remains enforced through
+the existing hooks; agents never self-authorize remote writes.
 
 ## Install
 
@@ -125,7 +112,12 @@ guard:
   "review_type": "story-postflight",
   "pull_request_id": "123",
   "lenses": ["all"],
-  "decision": "hold"
+  "decision": "hold",
+  "review_scope": {
+    "base_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "reviewed_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "criteria": ["FR-1"]
+  }
 }
 ```
 
@@ -138,6 +130,7 @@ fixes remain outside this adapter and require a separate explicit workflow.
 
 | Agent | Model | Runs when |
 | --- | --- | --- |
+| `mcrt-review-orchestrator` | sonnet | Owns the shared isolated workflow, not review judgement |
 | `mcrt-review-discovery` | haiku | Only when setup, an SCM capability, or the diff boundary is unresolved |
 | `mcrt-review-validator` | sonnet | Executes the selected lifecycle skill; returns only `VERIFIED` candidates |
 | `mcrt-review-adversarial` | opus | Once, over the frozen candidate packet |
@@ -147,14 +140,12 @@ Model tiers mirror the Codex routing: Luna→haiku for bounded mechanical
 discovery, Terra→sonnet for review and posting, Sol→opus for the single
 independent challenge.
 
-Every worker runs sequentially. `Agent` and `Edit` are in each worker's
-`disallowedTools`, so no worker can spawn another or edit source; the poster
-additionally denies `Write`.
-
-Note that Claude Code has no per-agent sandbox equivalent to Codex
-`sandbox_mode = "read-only"`. Three workers hold `Bash`, so read-only is partly
-a prompt-level constraint here. The one boundary that carries real consequences
-— posting — is enforced by the hook instead.
+Workers run sequentially. Leaf definitions deny Agent and Edit; the poster
+also denies Write. These are tool restrictions, not a separate filesystem
+sandbox: Bash can still modify files and inherited capabilities may have
+effects. The root's permissions and existing posting guard remain authoritative.
+On both hosts, contextual isolation must not be advertised as per-role security
+containment.
 
 ## Provider-call discipline
 

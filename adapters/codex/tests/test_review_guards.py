@@ -14,11 +14,16 @@ GUARDS = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(GUARDS)
 
 
+REVIEW_SCOPE = {"base_revision": "a" * 40, "reviewed_revision": "b" * 40, "criteria": ["FR-1"]}
+CRITERION_VERDICTS = [{"id": "FR-1", "verdict": "satisfied", "evidence": "verified test receipt"}]
+
+
 def review_input(workspace: Path, **overrides):
     return {
         "workspace": str(workspace),
         "review_type": "task",
         "decision": "hold",
+        "review_scope": REVIEW_SCOPE,
         **overrides,
     }
 
@@ -37,9 +42,11 @@ def write_v2_sources(workspace: Path) -> None:
 def phase_result(**overrides):
     return {
         "status": "complete",
-        "model": "gpt-5.6-terra",
+        "model": "gpt-6.1-terra",
         "reasoning": "medium",
         "selected_skill": "review-task",
+        "review_scope": REVIEW_SCOPE,
+        "criterion_verdicts": CRITERION_VERDICTS,
         "findings": [{"id": "finding-1", "verdict": "VERIFIED"}],
         "local_uncertainty": [],
         "recommended_next_action": "await approval",
@@ -50,9 +57,10 @@ def phase_result(**overrides):
 def adversarial_result(**overrides):
     return {
         "status": "complete",
-        "model": "gpt-5.6-sol",
+        "model": "gpt-6.2-sol",
         "reasoning": "high",
         "decisions": [{"id": "finding-1", "disposition": "accepted"}],
+        "review_scope": REVIEW_SCOPE,
         "recommended_next_action": "await approval",
         **overrides,
     }
@@ -115,6 +123,39 @@ class ReviewGuardTest(unittest.TestCase):
         completed = GUARDS.complete_checkpoint(checkpoint, ["finding-1"])
         self.assertEqual(completed["status"], "completed")
         self.assertEqual(completed["approved_finding_ids"], ["finding-1"])
+
+    def test_incomplete_lifecycle_requires_recovery_before_sol(self):
+        payload = GUARDS.validate_input(review_input(self.workspace))
+        path = GUARDS.create_checkpoint(self.workspace, payload, GUARDS.evaluate_quota("unavailable", 50))
+        incomplete = phase_result(status="incomplete", findings=[], local_uncertainty=["Missing requirement evidence"])
+        first = GUARDS.append_worker_result(path, incomplete)
+        self.assertEqual(first["status"], "running")
+        with self.assertRaisesRegex(GUARDS.GuardError, "incomplete"):
+            GUARDS.append_adversarial_result(path, adversarial_result(decisions=[]))
+        self.assertEqual(json.loads(path.read_text())["worker_results"], [incomplete])
+        with self.assertRaisesRegex(GUARDS.GuardError, "pending-approval"):
+            GUARDS.complete_checkpoint(path, [])
+        recovered = GUARDS.append_worker_result(path, phase_result())
+        self.assertEqual(len(recovered["worker_results"]), 2)
+        GUARDS.append_adversarial_result(path, adversarial_result())
+        self.assertEqual(GUARDS.complete_checkpoint(path, [])["status"], "completed")
+
+    def test_recovery_exhaustion_is_failed_not_approved_or_stalled(self):
+        payload = GUARDS.validate_input(review_input(self.workspace))
+        path = GUARDS.create_checkpoint(self.workspace, payload, GUARDS.evaluate_quota("unavailable", 50))
+        incomplete = phase_result(status="incomplete", findings=[], local_uncertainty=["Missing required evidence"])
+        GUARDS.append_worker_result(path, incomplete)
+        failed = GUARDS.append_worker_result(path, incomplete)
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(len(failed["worker_results"]), 2)
+        self.assertIn("bounded recovery", failed["failure_reason"])
+        self.assertIsNone(GUARDS.active_checkpoint(self.workspace))
+        with self.assertRaises(GUARDS.GuardError):
+            GUARDS.append_adversarial_result(path, adversarial_result(decisions=[]))
+        with self.assertRaises(GUARDS.GuardError):
+            GUARDS.complete_checkpoint(path, [])
+        with self.assertRaises(GUARDS.GuardError):
+            GUARDS.append_worker_result(path, phase_result())
 
     def test_v2_approval_binds_repository_identity_for_the_post_hook(self):
         write_v2_sources(self.workspace)

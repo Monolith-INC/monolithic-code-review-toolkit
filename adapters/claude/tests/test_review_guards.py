@@ -32,8 +32,12 @@ def write_v2_sources(workspace: Path) -> None:
     (directory / "sources.json").write_text(json.dumps(value), encoding="utf-8")
 
 
+REVIEW_SCOPE = {"base_revision": "a" * 40, "reviewed_revision": "b" * 40, "criteria": ["FR-1"]}
+CRITERION_VERDICTS = [{"id": "FR-1", "verdict": "satisfied", "evidence": "verified test receipt"}]
+
+
 def review_input(workspace: Path, **overrides):
-    return {"workspace": str(workspace), "review_type": "task", "decision": "hold", **overrides}
+    return {"workspace": str(workspace), "review_type": "task", "decision": "hold", "review_scope": REVIEW_SCOPE, **overrides}
 
 
 def phase_result(**overrides):
@@ -41,6 +45,8 @@ def phase_result(**overrides):
         "status": "complete",
         "agent": "mcrt-review-validator",
         "selected_skill": "review-task",
+        "review_scope": REVIEW_SCOPE,
+        "criterion_verdicts": CRITERION_VERDICTS,
         "findings": [{"id": "finding-1", "verdict": "VERIFIED"}],
         "local_uncertainty": [],
         "recommended_next_action": "await approval",
@@ -53,6 +59,7 @@ def adversarial_result(**overrides):
         "status": "complete",
         "agent": "mcrt-review-adversarial",
         "decisions": [{"id": "finding-1", "disposition": "accepted"}],
+        "review_scope": REVIEW_SCOPE,
         "recommended_next_action": "await approval",
         **overrides,
     }

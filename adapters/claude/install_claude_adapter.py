@@ -20,6 +20,7 @@ from core.install_hooks import hook_entry, hook_layout, hook_neighbors, json_hoo
 from core.install_review import plan_files, recorded_files
 
 AGENT_FILENAMES = (
+    "mcrt-review-orchestrator.md",
     "mcrt-review-discovery.md",
     "mcrt-review-validator.md",
     "mcrt-review-adversarial.md",
@@ -44,7 +45,7 @@ SCM_READ_TOOLS_PLACEHOLDER = "__MCRT_SCM_READ_TOOLS__"
 HOOK_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
 SCRIPT = "mcrt_poster_guard_hook.py"
 MANAGED_FILES = (*(f"agents/{name}" for name in AGENT_FILENAMES), f"skills/{SKILL_NAME}/SKILL.md")
-SCM_AGENT_FILES = frozenset(f"agents/{name}" for name in AGENT_FILENAMES)
+SCM_AGENT_FILES = frozenset(f"agents/{name}" for name in AGENT_FILENAMES if name != "mcrt-review-orchestrator.md")
 
 
 def _adapter_root() -> Path:
@@ -112,6 +113,7 @@ def _load_sources(
             raise ValueError(f"missing adapter agent definition: {path}")
         sources[f"agents/{filename}"] = (
             path.read_bytes()
+            .replace(ADAPTER_ROOT_PLACEHOLDER.encode("utf-8"), str(adapter_root).encode("utf-8"))
             .replace(SCM_TOOLS_PLACEHOLDER.encode("utf-8"), write_suffix)
             .replace(SCM_READ_TOOLS_PLACEHOLDER.encode("utf-8"), read_suffix)
         )
@@ -151,8 +153,11 @@ def run(args: argparse.Namespace, operation: str) -> int:
         legacy_tools = record.get("legacy_tools", bool(record and "options" not in record)) and not (
             args.scm_tool or args.scm_read_tool
         )
+        recorded = recorded_files(record, MANAGED_FILES)
+        if operation == "verify" and "agents/mcrt-review-orchestrator.md" not in recorded:
+            raise ValueError("installed adapter lacks the isolated orchestrator; run repair")
         files, hashes = plan_files(
-            base, MANAGED_FILES, sources, recorded_files(record, MANAGED_FILES), operation,
+            base, MANAGED_FILES, sources, recorded, operation,
             keep_legacy=SCM_AGENT_FILES if legacy_tools else frozenset(),
         )
         keep = operation != "uninstall" or config["existed"] or bool(read_object(edit.after, str(config_path)))
