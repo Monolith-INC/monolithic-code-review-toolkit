@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.3]
+
+- Consolidate the qualified shared review lifecycle, isolated host orchestrators, role model pins and bounded recovery from dev.1–dev.3. Preserve existing review and posting guards.
+
 ## 0.6.3-dev.3 — local qualification
 
 - Share review lifecycle transitions, evidence scope and approval reconciliation across Codex and Claude Code. Incomplete/blocked results cannot reach posting; empty approval closes safely. Preserve historical checkpoints and existing posting guards.
