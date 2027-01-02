@@ -370,3 +370,22 @@ See [docs/quality-gates.md](docs/quality-gates.md) for what each gate proves, an
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+### Complete project-local installation
+
+A verified runtime staged inside a project can install its native adapters, review
+provider mappings, and knowledge MCP registrations in one command:
+
+```sh
+python3.12 -B <staged-runtime>/scripts/install.py --hosts codex,claude --tracker local \
+  --knowledge-root AI_Codex/Project_Knowledge --quota-used-threshold 90 \
+  --mention-author no --share-config no
+```
+
+Run from the project root. The installer records mappings in
+`.monolithic-code-review/sources.json`, configures the selected hosts' local
+settings and adapter receipts, and uses the selected Python or a project-local
+`.monolithic-code-review/python` environment for the MCP service. Its pinned dependencies use binary wheels and project-local caches. Both hosts can
+read the same knowledge store. Re-run the same command to complete missing
+setup. It does not start an AI agent, acquire semantic knowledge or change
+user-level settings.

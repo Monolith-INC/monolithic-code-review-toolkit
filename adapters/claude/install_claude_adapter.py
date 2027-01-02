@@ -62,12 +62,12 @@ def _paths(args: argparse.Namespace) -> tuple[Path, Path, Path]:
     return base, base / "settings.json", base / RECORD_NAME
 
 
-def hook_command(adapter_root: Path) -> str:
-    return f"python3.12 {shlex.quote(str(adapter_root / SCRIPT))}"
+def hook_command(adapter_root: Path, python: str = "python3.12") -> str:
+    return f"{shlex.quote(python)} {shlex.quote(str(adapter_root / SCRIPT))}"
 
 
-def _desired(adapter_root: Path, matcher: str) -> dict:
-    return dict.fromkeys(HOOK_EVENTS, hook_entry(hook_command(adapter_root), matcher))
+def _desired(adapter_root: Path, matcher: str, python: str = "python3.12") -> dict:
+    return dict.fromkeys(HOOK_EVENTS, hook_entry(hook_command(adapter_root, python), matcher))
 
 
 def plan_config_edit(contents: str, adapter_root: Path, matcher: str):
@@ -143,7 +143,7 @@ def run(args: argparse.Namespace, operation: str) -> int:
         config = _config_record(record, data, raw is not None)
         options = _options(args, record, config)
         adapter = _adapter_root()
-        desired = config["entries"] if operation in ("verify", "uninstall") else _desired(adapter, options["matcher"])
+        desired = config["entries"] if operation in ("verify", "uninstall") else _desired(adapter, options["matcher"], args.python_executable)
         if operation == "verify" and set(desired) != set(HOOK_EVENTS):
             raise ValueError("install record lacks one or more required hook events; run install")
         edit = json_hook_edit(contents, data, HOOK_EVENTS, SCRIPT, config["entries"], desired,
@@ -194,6 +194,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scope", choices=("user", "project"), default="user")
     parser.add_argument("--project", help="Project root for --scope project (defaults to cwd)")
+    parser.add_argument("--python-executable", default="python3.12", help="Interpreter for the project review hook.")
     parser.add_argument("--claude-home", help=argparse.SUPPRESS)
     parser.add_argument(
         "--scm-tool", action="append", default=None, metavar="TOOL",
