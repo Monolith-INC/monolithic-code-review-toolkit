@@ -23,6 +23,7 @@ class ProjectInstallTests(unittest.TestCase):
             home.mkdir()
             env = {**os.environ, "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"}
             subprocess.run(["git", "init", "-q", str(project)], check=True, env=env)
+            self.assertFalse(list(home.iterdir()), "git init wrote to the isolated home")
             runtime = project / "native-review"
             runtime.mkdir()
             for name in ("adapters", "core", "scripts", "plugins"):
@@ -30,6 +31,7 @@ class ProjectInstallTests(unittest.TestCase):
             def run(args, expected=0):
                 result = subprocess.run([sys.executable, "-B", *map(str, args)], cwd=project, env=env, text=True, capture_output=True)
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                self.assertFalse(list(home.iterdir()), f"{args[0]} wrote to isolated home: {list(home.rglob('*'))}")
                 return result
             def snapshot():
                 return {str(path.relative_to(project)): path.read_bytes() for path in project.rglob("*")

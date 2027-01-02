@@ -21,9 +21,15 @@ HOSTS = ("codex", "claude")
 DEPENDENCIES = Path("adapters/knowledge/requirements-project.txt")
 
 
-def command(args: list[str], project: Path, timeout: int = 120, environment: dict[str, str] | None = None) -> str:
+def runtime_environment(project: Path) -> dict[str, str]:
+    runtime = project / ".monolithic-code-review/python"
+    return {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "RUSTUP_HOME": str(runtime / "rustup"),
+            "CARGO_HOME": str(runtime / "cargo"), "XDG_CACHE_HOME": str(runtime / "cache")}
+
+
+def command(args: list[str], project: Path, timeout: int = 120) -> str:
     result = subprocess.run(args, cwd=project, capture_output=True, text=True, timeout=timeout,
-                            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", **(environment or {})})
+                            env=runtime_environment(project))
     if result.returncode:
         raise ValueError((result.stderr or result.stdout).strip() or f"{Path(args[0]).name} failed: {result.returncode}")
     return result.stdout.strip()
@@ -93,7 +99,7 @@ def save_sources(project: Path, selected: dict, shared: bool) -> None:
 
 def dependencies_ready(python: Path, project: Path) -> bool:
     result = subprocess.run([str(python), "-B", "-c", "import mcp.server.mcpserver, pydantic"], cwd=project,
-                            capture_output=True, timeout=15)
+                            capture_output=True, timeout=15, env=runtime_environment(project))
     return result.returncode == 0
 
 
@@ -107,7 +113,7 @@ def knowledge_python(project: Path) -> Path:
         command([str(python), "-m", "venv", str(runtime)], project)
     if not dependencies_ready(interpreter, project):
         command([str(interpreter), "-m", "pip", "install", "--disable-pip-version-check", "--only-binary=:all:", "--cache-dir", str(runtime / "pip-cache"),
-                 "-r", str(ROOT / DEPENDENCIES)], project, 300, {"RUSTUP_HOME": str(runtime / "rustup"), "CARGO_HOME": str(runtime / "cargo"), "XDG_CACHE_HOME": str(runtime / "cache")})
+                 "-r", str(ROOT / DEPENDENCIES)], project, 300)
     if not dependencies_ready(interpreter, project):
         raise ValueError("The project-local knowledge MCP runtime cannot import its native dependencies.")
     return interpreter
