@@ -385,7 +385,7 @@ python3.12 -B <staged-runtime>/scripts/install.py --hosts codex,claude --tracker
 Run from the project root. The installer records mappings in
 `.monolithic-code-review/sources.json`, configures the selected hosts' local
 settings and adapter receipts, and uses the selected Python or a project-local
-`.monolithic-code-review/python` environment for the MCP service. Both hosts can
+`.monolithic-code-review/python` environment for the MCP service. Its pinned dependencies use binary wheels and project-local caches. Both hosts can
 read the same knowledge store. Re-run the same command to complete missing
 setup. It does not start an AI agent, acquire semantic knowledge or change
 user-level settings.

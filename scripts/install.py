@@ -21,9 +21,9 @@ HOSTS = ("codex", "claude")
 DEPENDENCIES = Path("adapters/knowledge/requirements-project.txt")
 
 
-def command(args: list[str], project: Path, timeout: int = 120) -> str:
+def command(args: list[str], project: Path, timeout: int = 120, environment: dict[str, str] | None = None) -> str:
     result = subprocess.run(args, cwd=project, capture_output=True, text=True, timeout=timeout,
-                            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+                            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", **(environment or {})})
     if result.returncode:
         raise ValueError((result.stderr or result.stdout).strip() or f"{Path(args[0]).name} failed: {result.returncode}")
     return result.stdout.strip()
@@ -106,8 +106,8 @@ def knowledge_python(project: Path) -> Path:
     if not interpreter.exists():
         command([str(python), "-m", "venv", str(runtime)], project)
     if not dependencies_ready(interpreter, project):
-        command([str(interpreter), "-m", "pip", "install", "--disable-pip-version-check", "--cache-dir", str(runtime / "pip-cache"),
-                 "-r", str(ROOT / DEPENDENCIES)], project, 300)
+        command([str(interpreter), "-m", "pip", "install", "--disable-pip-version-check", "--only-binary=:all:", "--cache-dir", str(runtime / "pip-cache"),
+                 "-r", str(ROOT / DEPENDENCIES)], project, 300, {"RUSTUP_HOME": str(runtime / "rustup"), "CARGO_HOME": str(runtime / "cargo"), "XDG_CACHE_HOME": str(runtime / "cache")})
     if not dependencies_ready(interpreter, project):
         raise ValueError("The project-local knowledge MCP runtime cannot import its native dependencies.")
     return interpreter
