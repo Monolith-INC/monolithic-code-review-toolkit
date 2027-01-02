@@ -26,7 +26,7 @@ def args(project: Path, **overrides) -> Namespace:
     fields = {
         "scope": "project", "project": str(project), "claude_home": None, "scm_tool": [],
         "matcher": INSTALL.DEFAULT_HOOK_MATCHER, "dry_run": False, "uninstall": False,
-        "scm_read_tool": [],
+        "scm_read_tool": [], "python_executable": "python3.12",
     }
     fields.update(overrides)
     return Namespace(**fields)
