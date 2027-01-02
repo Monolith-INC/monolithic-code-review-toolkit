@@ -55,12 +55,12 @@ def _paths(args: argparse.Namespace) -> tuple[Path, Path, Path, Path]:
     return base, base / "config.toml", base / "hooks.json", base / RECORD_NAME
 
 
-def hook_command(adapter_root: Path) -> str:
-    return f"python3.12 {shlex.quote(str(adapter_root / SCRIPT))}"
+def hook_command(adapter_root: Path, python: str = "python3.12") -> str:
+    return f"{shlex.quote(python)} {shlex.quote(str(adapter_root / SCRIPT))}"
 
 
-def _desired(adapter_root: Path) -> dict:
-    return dict.fromkeys(HOOK_EVENTS, hook_entry(hook_command(adapter_root), HOOK_MATCHER))
+def _desired(adapter_root: Path, python: str = "python3.12") -> dict:
+    return dict.fromkeys(HOOK_EVENTS, hook_entry(hook_command(adapter_root, python), HOOK_MATCHER))
 
 
 def plan_config_edit(contents: str, adapter_root: Path | None = None) -> ConfigEdit:
@@ -214,7 +214,7 @@ def run(args: argparse.Namespace, operation: str) -> int:
         raw_toml, raw_json = read_file(toml_path), read_file(json_path)
         toml, json_contents = read_text(raw_toml), read_text(raw_json)
         config = _config_record(record, parse(toml), raw_toml)
-        desired = config["entries"] if operation in ("verify", "uninstall") else _desired(_adapter_root())
+        desired = config["entries"] if operation in ("verify", "uninstall") else _desired(_adapter_root(), args.python_executable)
         with_depth, depth = _plan_depth(toml, config["depth"], operation)
         after_toml, after_json, installed, shifted_events = _plan_hooks(
             with_depth, json_contents, raw_json is not None, config, desired, operation, recorded=bool(record),
@@ -264,6 +264,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--project", help="Project root for --scope project (defaults to cwd)")
     parser.add_argument("--codex-home", help=argparse.SUPPRESS)
     parser.add_argument("--quota-used-threshold", type=float, help="Project seven-day quota used percentage at which reviews pause (0–100)")
+    parser.add_argument("--python-executable", default="python3.12", help="Interpreter for the project review hook.")
     parser.add_argument("--quota-status", action="store_true", help="Read the project quota choice without changing files")
     operation_flags(parser)
     return parser.parse_args()

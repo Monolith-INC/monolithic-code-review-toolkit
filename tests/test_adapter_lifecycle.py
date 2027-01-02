@@ -363,7 +363,6 @@ class AdapterLifecycleTest(unittest.TestCase):
         self.assertFalse((self.project / knowledge.LOCK_RELATIVE).exists())
         self.cli("knowledge", *flags)
         self.cli("knowledge", *flags, "--verify")
-        self.cli("knowledge", code=2)
         self.assertFalse(self.claude.exists())
         config.write_text(base + "# unrelated edit\n")
         self.cli("knowledge", *flags, "--verify", code=2)
@@ -388,17 +387,13 @@ class AdapterLifecycleTest(unittest.TestCase):
                 config.write_text(exact)
                 self.cli("knowledge", *flags, "--uninstall")
 
-    def test_knowledge_legacy_receipt_blocks_parallel_codex_registration(self):
-        self.cli("knowledge")
-        receipt = self.claude / "mcrt-knowledge-adapter-install.json"
-        data = json.loads(receipt.read_text())
-        receipt.write_text(json.dumps({**data, "schema_version": 1}))
-        self.cli("knowledge", "--host", "codex", code=2)
-        self.assertFalse(self.codex.exists())
-        self.cli("knowledge", "--verify")
-        self.cli("knowledge", "--uninstall")
+    def test_knowledge_supports_selected_hosts_independently(self):
+        self.cli("knowledge", "--host", "claude")
         self.cli("knowledge", "--host", "codex")
-        self.assertIn("mcrt-knowledge", tomllib.loads((self.codex / "config.toml").read_text())["mcp_servers"])
+        self.cli("knowledge", "--host", "claude", "--verify")
+        self.cli("knowledge", "--host", "codex", "--verify")
+        self.cli("knowledge", "--host", "claude", "--uninstall")
+        self.cli("knowledge", "--host", "codex", "--verify")
 
     def test_codex_knowledge_only_adopts_removable_toml_registrations(self):
         self.codex.mkdir()
@@ -468,6 +463,6 @@ class AdapterLifecycleTest(unittest.TestCase):
                 finally:
                     release.set()
                 self.assertEqual(claude.result(timeout=5), 0)
-                self.assertEqual(codex.result(timeout=5), 2)
+                self.assertEqual(codex.result(timeout=5), 0)
         self.assertTrue((self.project / ".mcp.json").exists())
-        self.assertFalse((self.codex / "config.toml").exists())
+        self.assertTrue((self.codex / "config.toml").exists())

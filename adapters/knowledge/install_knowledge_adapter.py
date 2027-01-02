@@ -62,9 +62,9 @@ def resolve_knowledge_root(project: Path, override: str | None) -> tuple[Path, s
     return (project / DEFAULT_KNOWLEDGE_ROOT).resolve(), "default"
 
 
-def server_entry(adapter_root: Path, knowledge_root: Path) -> dict:
+def server_entry(adapter_root: Path, knowledge_root: Path, python: str = "python3.12") -> dict:
     return {
-        "command": "python3.12",
+        "command": python,
         "args": [str(adapter_root / SCRIPT)],
         "env": {ROOT_ENV: str(knowledge_root)},
     }
@@ -145,15 +145,6 @@ def _read_record(raw: bytes | None, path: Path, config_path: Path, host: str) ->
     }
 
 
-def _check_alternate(project: Path, host: str) -> None:
-    alternate = "claude" if host == "codex" else "codex"
-    path, receipt = _config_paths(project, alternate)
-    _, _, servers = _server_document(read_text(read_file(path)), alternate)
-    if SERVER_NAME in servers or read_file(receipt) is not None:
-        raise ValueError(f"knowledge is registered for {alternate} at {path}; uninstall that registration first")
-    _reject_aliases(servers, path)
-
-
 def run(args: argparse.Namespace) -> int:
     try:
         project = _project(args)
@@ -182,14 +173,12 @@ def _register(args: argparse.Namespace, project: Path) -> int:
     raw = read_file(config_path)
     contents = read_text(raw)
     data, key, servers = _server_document(contents, host)
-    if operation != "uninstall":
-        _check_alternate(project, host)
     _reject_aliases(servers, config_path)
     if operation in ("verify", "uninstall", "repair") and args.knowledge_root is None:
         knowledge_root, origin = Path(record["knowledge_root"]), record["knowledge_root_source"]
     else:
         knowledge_root, origin = resolve_knowledge_root(project, args.knowledge_root)
-    desired = record["entry"] if operation in ("verify", "uninstall") else server_entry(_adapter_root(), knowledge_root)
+    desired = record["entry"] if operation in ("verify", "uninstall") else server_entry(_adapter_root(), knowledge_root, args.python_executable)
     if host == "codex":
         had_registry = any(part.keys == (key,) for part in sections(contents.splitlines(keepends=True)))
     else:
@@ -225,6 +214,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--host", choices=("claude", "codex"), default="claude",
                         help="Use .mcp.json (claude, default) or .codex/config.toml (codex).")
     parser.add_argument("--knowledge-root", help="Store root override. Defaults to knowledge.root in sources.json.")
+    parser.add_argument("--python-executable", default="python3.12", help="Interpreter containing the MCP server dependencies.")
     operation_flags(parser)
     return parser
 
